@@ -16,18 +16,21 @@ public final class AtlasDisplaySettingsScreen extends Screen {
 
     @Override
     protected void init() {
-        int y = height / 2 - 63;
+        int y = height / 2 - 72;
         control(y, "小地图 " + on(AtlasSettings.enabled()), AtlasSettings::toggleEnabled);
         control(y + 22, "位置 " + AtlasSettings.corner(), AtlasSettings::cycleCorner);
         control(y + 44, AtlasSettings.northUp() ? "北向朝上" : "随玩家转向", AtlasSettings::toggleNorth);
         control(y + 66, "已知标记 " + on(AtlasSettings.markers()), AtlasSettings::toggleMarkers);
-        button(width / 2 - 88, y + 88, 40, "−", () -> AtlasSettings.adjustZoom(-.25));
-        button(width / 2 + 48, y + 88, 40, "+", () -> AtlasSettings.adjustZoom(.25));
-        control(y + 110, "返回地图", this::onClose);
+        button(controlsX(), y + 88, 40, "−", () -> AtlasSettings.adjustZoom(-.25));
+        button(controlsX() + 136, y + 88, 40, "+", () -> AtlasSettings.adjustZoom(.25));
+        control(y + 110, "右上避让其他小地图 " + on(AtlasSettings.avoid()), AtlasSettings::toggleAvoid);
+        button(controlsX(), y + 132, 86, "恢复默认", AtlasSettings::restoreHud);
+        button(controlsX() + 90, y + 132, 86, "完成", this::onClose);
     }
+    private int controlsX() { return width / 2 - 148; }
     private String on(boolean value) { return value ? "开" : "关"; }
     private void control(int y, String label, Runnable action) {
-        button(width / 2 - 88, y, 176, label, action);
+        button(controlsX(), y, 176, label, action);
     }
     private void button(int x, int y, int w, String label, Runnable action) {
         addRenderableWidget(Button.builder(Component.literal(label), b -> {
@@ -37,9 +40,23 @@ public final class AtlasDisplaySettingsScreen extends Screen {
     }
     @Override public void render(GuiGraphics graphics, int x, int y, float tick) {
         renderBackground(graphics);
-        graphics.drawCenteredString(font, title, width / 2, height / 2 - 80, 0xffeee7d4);
+        graphics.drawCenteredString(font, title, width / 2, height / 2 - 92, 0xffeee7d4);
         graphics.drawCenteredString(font, String.format(java.util.Locale.ROOT, "%.2f×", AtlasSettings.zoom()),
-                width / 2, height / 2 + 31, 0xffeee7d4);
+                controlsX() + 88, height / 2 + 22, 0xffeee7d4);
+        int left = controlsX() + 185, top = height / 2 - 35;
+        float scale = Math.min(106f / width, 76f / height);
+        var box = AtlasHud.placement(width, height);
+        var pose = graphics.pose();
+        graphics.drawString(font, "位置预览", left, top - 13, 0xffeee7d4, false);
+        pose.pushPose();
+        pose.translate(left, top, 0);
+        pose.scale(scale, scale, 1);
+        graphics.fill(0, 0, width, height, 0xff233337);
+        if (box.reserved() > 0) graphics.fill(width - box.reserved(), 6, width - 6, box.size() + 6, 0xff56686c);
+        if (AtlasSettings.enabled()) {
+            graphics.fill(box.left(), box.top(), box.left()+box.size(), box.top()+box.size(), 0xffd6ba80);
+        }
+        pose.popPose();
         super.render(graphics, x, y, tick);
     }
 

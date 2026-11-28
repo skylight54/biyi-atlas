@@ -24,10 +24,28 @@ public final class AtlasHud {
     private static final ResourceLocation CLOUD =
             new ResourceLocation(BiyiAtlas.MODID, "textures/atlas/fog_ink.png");
 
-    private static void renderMap(GuiGraphics g, Minecraft mc, float tick, int width, int height, int size) {
-        var corner = AtlasSettings.corner();
-        int left = corner == AtlasSettings.Corner.右上 || corner == AtlasSettings.Corner.右下 ? width - size - 6 : 6;
-        int top = corner == AtlasSettings.Corner.左下 || corner == AtlasSettings.Corner.右下 ? height - size - 6 : 6;
+    record Placement(int left, int top, int size, int reserved) {}
+
+    private static final class Environment {
+        static final boolean HAS_SECOND_MAP = net.minecraftforge.fml.ModList.get().isLoaded("journeymap")
+            || net.minecraftforge.fml.ModList.get().isLoaded("xaerominimap");
+    }
+
+    static Placement placement(int width, int height) {
+        return placement(width, height, AtlasSettings.corner(), AtlasSettings.avoid() && Environment.HAS_SECOND_MAP);
+    }
+
+    static Placement placement(int width, int height, AtlasSettings.Corner corner, boolean avoid) {
+        int size = Math.min(112, Math.min(width / 4, height / 3));
+        boolean right = corner == AtlasSettings.Corner.右上 || corner == AtlasSettings.Corner.右下;
+        boolean bottom = corner == AtlasSettings.Corner.左下 || corner == AtlasSettings.Corner.右下;
+        int reserved = avoid && right && !bottom ? Math.max(size + 10, width / 5) : 0;
+        int left = right ? width - size - 6 - reserved : 6;
+        return new Placement(left, bottom ? height - size - 6 : 6, size, reserved);
+    }
+
+    private static void renderMap(GuiGraphics g, Minecraft mc, float tick, Placement placement) {
+        int left = placement.left(), top = placement.top(), size = placement.size();
         var player = mc.player;
         var position = player.getPosition(tick);
         float heading = player.getViewYRot(tick) + 180;
@@ -35,6 +53,8 @@ public final class AtlasHud {
         var camera = AtlasSettings.hudCamera(extent, position.x, position.z);
         var dimension = mc.level.dimension().location();
         var area = AtlasMapSession.active();
+        boolean visible = AtlasAuthoring.known() && AtlasServerView.authoritative() && area != null
+                && area.layer() == 0 && dimension.equals(area.dimension()) && AtlasServerView.visible(area.id());
         g.fill(left-2, top-2, left+size+2, top+size+2, 0xffaa956f);
         g.fill(left, top, left+size, top+size, 0xff35464a);
         g.enableScissor(left, top, left+size, top+size);
@@ -45,8 +65,7 @@ public final class AtlasHud {
             if (!AtlasSettings.northUp()) pose.mulPose(Axis.ZP.rotationDegrees(-heading));
             pose.translate(-extent / 2, -extent / 2, 0);
             g.blit(CLOUD, 0, 0, extent, extent, 0, 0, 1, 1, 1, 1);
-            if (AtlasAuthoring.known() && AtlasServerView.authoritative() && area != null
-                    && area.layer() == 0 && dimension.equals(area.dimension()) && AtlasServerView.visible(area.id())) {
+            if (visible) {
                 AtlasMapSession.rendering(false, area);
                 AtlasTerrainTiles.render(g, AtlasMapSession.terrain(), extent, extent, position.x, position.z,
                         camera.pixelsPerBlock(), (x,z) -> known(dimension, x, z));
@@ -74,6 +93,14 @@ public final class AtlasHud {
         } finally {
             pose.popPose();
             g.disableScissor();
+        }
+        String direction = AtlasSettings.northUp() ? "N" : player.getDirection().getName().substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+        g.fill(left, top, left + 12, top + 11, 0xda203436);
+        g.drawString(mc.font, direction, left + 3, top + 2, 0xffedd6a7, false);
+        if (visible && known(dimension, position.x, position.z)) {
+            String label = mc.font.plainSubstrByWidth(area.name(), size - 6);
+            g.fill(left, top + size - 11, left + size, top + size, 0xda203436);
+            g.drawString(mc.font, label, left + 3, top + size - 9, 0xffeee9d6, false);
         }
     }
 
@@ -110,13 +137,13 @@ public final class AtlasHud {
         }
         Font font = minecraft.font;
 
-        int mapSize = Math.min(112, Math.min(width / 4, height / 3));
+        var placement = placement(width, height);
         boolean mapVisible = AtlasSettings.enabled();
-        if (mapVisible) renderMap(graphics, minecraft, partialTick, width, height, mapSize);
-        int recordingY = mapVisible && AtlasSettings.corner() == AtlasSettings.Corner.右上 ? mapSize + 12 : 8;
+        if (mapVisible) renderMap(graphics, minecraft, partialTick, placement);
+        int recordingY = mapVisible && AtlasSettings.corner() == AtlasSettings.Corner.右上 ? placement.size() + 12 : 8;
         if (AtlasRoadRecorder.isRecording()) {
             String recording = "● 记录道路轨迹 " + AtlasRoadRecorder.pointCount() + " 点（R 结束）";
-            graphics.drawString(font, recording, width - font.width(recording) - 8, recordingY, 0xFFD06A5A, true);
+            graphics.drawString(font, recording, width - font.width(recording) - 8 - (mapVisible ? placement.reserved() : 0), recordingY, 0xFFD06A5A, true);
         }
 
         AtlasTracker.Target target = AtlasTracker.target();

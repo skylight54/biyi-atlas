@@ -40,6 +40,15 @@ public final class AtlasSettings {
     private static Corner corner = Corner.右上;
     private static double zoom = 1;
     private static boolean enabled = true, northUp = true, markers = true;
+    private static boolean avoid = true;
+    static boolean avoid() { ensureLoaded(); return avoid; }
+    static void toggleAvoid() { avoid = !avoid(); save(); }
+    static void restoreHud() {
+        enabled = northUp = markers = avoid = true;
+        corner = Corner.右上;
+        zoom = 1;
+        save();
+    }
     static Corner corner() { ensureLoaded(); return corner; }
     static boolean enabled() { ensureLoaded(); return enabled; }
     static boolean northUp() { ensureLoaded(); return northUp; }
@@ -150,6 +159,7 @@ public final class AtlasSettings {
             JsonObject root = GsonHelper.parse(Files.readString(file, StandardCharsets.UTF_8));
             double legacy = GsonHelper.getAsDouble(root, "heldZoom", com.biyi.atlas.map.HeldMapView.DEFAULT);
             zoom = clampZoom(GsonHelper.getAsDouble(root, "hudZoom", legacy / com.biyi.atlas.map.HeldMapView.DEFAULT));
+            avoid = GsonHelper.getAsBoolean(root, "hudAvoid", true);
             enabled = GsonHelper.getAsBoolean(root, "hudEnabled", true);
             northUp = GsonHelper.getAsBoolean(root, "hudNorthUp", true);
             markers = GsonHelper.getAsBoolean(root, "hudMarkers", true);
@@ -181,6 +191,7 @@ public final class AtlasSettings {
             Files.createDirectories(file.getParent());
             JsonObject root = new JsonObject();
             root.addProperty("hudZoom", zoom);
+            root.addProperty("hudAvoid", avoid);
             root.addProperty("hudEnabled", enabled);
             root.addProperty("hudNorthUp", northUp);
             root.addProperty("hudMarkers", markers);
