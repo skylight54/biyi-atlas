@@ -2,89 +2,197 @@ package com.biyi.atlas.server;
 
 import com.biyi.atlas.BiyiAtlas;
 import com.biyi.atlas.map.*;
+import com.biyi.atlas.net.AreaTerrainMessage;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
-/** 作者显式请求的区域准备，一次只处理一个区块，每4个服务端tick推进一次。 */
+import java.io.ByteArrayOutputStream;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+
+/** Game-thread draft session. The publisher consumes compressed immutable tile copies. */
 @Mod.EventBusSubscriber(modid=BiyiAtlas.MODID)
 public final class RegionPreparation {
+    public enum State { RUNNING, PAUSED, PARTIAL, COMPLETE }
+    public record Progress(UUID task, String area, int done, int total, int missing, int failed, State state) {}
+    private static final int MAX_BYTES = 32*1024*1024;
     private static Job job;
-    private static int cooldown;
-    private static final class Job {
-        final java.util.UUID author;final String area;
-        final net.minecraft.server.MinecraftServer server;
-        final net.minecraft.server.level.ServerLevel level;
-        final java.util.List<int[]> chunks;final TerrainSurvey data=new TerrainSurvey();
-        final AtlasRegionRegistry.Entry definition;
-        int next,failed;long previewAt;
-        Job(ServerPlayer p,AtlasRegionRegistry.Entry a,java.util.List<int[]> chunks,net.minecraft.server.level.ServerLevel level){
-            author=p.getUUID();server=p.server;area=a.id();this.chunks=chunks;this.level=level;definition=a;
+    static final class Job {
+        final UUID id=UUID.randomUUID(), author;
+        final ServerLevel level;
+        final String area;
+        final List<double[]> outline;
+        final boolean expand;
+        final Deque<ChunkPos> queue;
+        final Map<ChunkPos,byte[]> tiles=new LinkedHashMap<>();
+        final Set<ChunkPos> missing=new LinkedHashSet<>(), failed=new LinkedHashSet<>();
+        final int total;
+        State state=State.RUNNING;
+        int bytes, column, acknowledged;
+        NativeSurfaceTile.Column[] columns=new NativeSurfaceTile.Column[256];
+        CompletableFuture<byte[]> encoding;
+        CompletableFuture<com.mojang.datafixers.util.Either<ChunkAccess,net.minecraft.server.level.ChunkHolder.ChunkLoadingFailure>> generation;
+        CompletableFuture<ChunkAccess> stored;
+        Job(UUID author,ServerLevel level,String area,List<double[]> shape,boolean expand,List<ChunkPos> targets) {
+            this.author=author; this.level=level; this.area=area;
+            this.outline=shape.stream().map(double[]::clone).toList(); this.expand=expand;
+            this.queue=new ArrayDeque<>(targets); this.total=targets.size();
         }
+        Progress progress(){return new Progress(id,area,acknowledged+tiles.size(),total,missing.size(),failed.size(),state);}
     }
-    public static void start(ServerPlayer p,String id){
-        if(!p.isCreative()&&!p.hasPermissions(2))return;
-        var area=AtlasRegionRegistry.entry(id);if(area==null||!area.mapArea())return;
-        if(job!=null){p.displayClientMessage(Component.literal("已有区域正在准备，请等待完成或取消"),false);return;}
-        var dimension=ResourceLocation.tryParse(area.dimension());if(dimension==null||area.layer()!=0||!area.dimension().equals("minecraft:overworld"))return;
-        var level=p.server.getLevel(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,dimension));
-        if(level==null||area.outline().size()<3)return;
-        double minX=Double.POSITIVE_INFINITY,minZ=minX,maxX=Double.NEGATIVE_INFINITY,maxZ=maxX;
-        for(var v:area.outline()){minX=Math.min(minX,v[0]);maxX=Math.max(maxX,v[0]);minZ=Math.min(minZ,v[1]);maxZ=Math.max(maxZ,v[1]);}
-        int x1=Math.floorDiv((int)Math.floor(minX),16),x2=Math.floorDiv((int)Math.ceil(maxX),16);
-        int z1=Math.floorDiv((int)Math.floor(minZ),16),z2=Math.floorDiv((int)Math.ceil(maxZ),16);
-        if((long)(x2-x1+1)*(z2-z1+1)>32768){p.displayClientMessage(Component.literal("区域超过32768区块，请拆分后加载"),false);return;}
-        java.util.List<int[]> chunks=new java.util.ArrayList<>();
-        for(int z=z1;z<=z2;z++)for(int x=x1;x<=x2;x++)
-            if(MapPolygon.intersectsRect(area.outline(),x*16.0,z*16.0,(x+1)*16.0,(z+1)*16.0))chunks.add(new int[]{x,z});
-        if(chunks.isEmpty())return;
-        job=new Job(p,area,chunks,level);cooldown=0;
-        com.biyi.atlas.net.AreaTerrainMessage.progress(p,id,"开始加载 · 0 / "+chunks.size()+" 区块");
-        p.displayClientMessage(Component.literal("开始准备区域："+id+"，共 "+chunks.size()+" 区块（可能加载/生成区域内区块）"),false);
+
+    private static boolean authorized(ServerPlayer p){return p.isCreative() || p.hasPermissions(2);}
+    private static boolean owner(ServerPlayer p){
+        return job!=null && authorized(p) && job.level==p.serverLevel() && job.author.equals(p.getUUID());
+    }
+    public static Progress progress(ServerPlayer p){return owner(p)?job.progress():null;}
+    public static List<ChunkPos> ready(ServerPlayer p,UUID task){
+        return owner(p) && job.id.equals(task)?List.copyOf(job.tiles.keySet()):List.of();
+    }
+    public static List<double[]> outline(ServerPlayer p,UUID task){
+        return owner(p)&&job.id.equals(task)?job.outline.stream().map(double[]::clone).toList():List.of();
+    }
+    /** Reorder untouched tiles around the author's current view. Keep the active tile and its encoder. */
+    public static void prioritize(ServerPlayer p,UUID task,int worldX,int worldZ){
+        if(!owner(p)||!job.id.equals(task)||job.queue.size()<2)return;
+        ChunkPos active=job.queue.remove();
+        var rest=new ArrayList<>(job.queue);
+        rest.sort(Comparator.comparingDouble(c->Math.hypot((double)c.getMiddleBlockX()-worldX,(double)c.getMiddleBlockZ()-worldZ)));
+        job.queue.clear();job.queue.add(active);job.queue.addAll(rest);
+    }
+    public static byte[] tile(ServerPlayer p,UUID task,ChunkPos pos){
+        byte[] bytes=owner(p)&&job.id.equals(task)?job.tiles.get(pos):null;
+        return bytes==null?null:bytes.clone();
+    }
+    /** Call after the draft store has durably accepted this tile. Repeated acknowledgements are harmless. */
+    public static void acknowledge(ServerPlayer p,UUID task,ChunkPos pos){
+        if(!owner(p)||!job.id.equals(task))return;
+        byte[] bytes=job.tiles.remove(pos);
+        if(bytes!=null){job.bytes-=bytes.length;job.acknowledged++;}
+    }
+    public static void start(ServerPlayer p,String id){start(p,id,false);}
+    public static void start(ServerPlayer p,String id,boolean expand){
+        var area=AtlasRegionRegistry.entry(id);
+        if(area==null||!area.mapArea()||area.layer()!=0||!p.level().dimension().location().toString().equals(area.dimension()))return;
+        begin(p,id,area.outline(),expand);
+    }
+    public static UUID rectangle(ServerPlayer p,int x1,int z1,int x2,int z2,boolean expand){
+        if(x1>=x2 || z1>=z2)return null;
+        return begin(p,"",List.of(new double[]{x1,z1},new double[]{x2,z1},new double[]{x2,z2},new double[]{x1,z2}),expand);
+    }
+    private static UUID begin(ServerPlayer p,String area,List<double[]> shape,boolean expand){
+        if(!authorized(p)||shape.size()<3)return null;
+        if(job!=null && (job.state==State.RUNNING || !owner(p))){
+            AreaTerrainMessage.progress(p,area,"请先结束当前采样任务");return null;
+        }
+        double minX=Double.POSITIVE_INFINITY,minZ=minX,maxX=-minX,maxZ=-minX;
+        for(var v:shape){
+            if(!Double.isFinite(v[0])||!Double.isFinite(v[1])||Math.abs(v[0])>30000000||Math.abs(v[1])>30000000)return null;
+            minX=Math.min(minX,v[0]);maxX=Math.max(maxX,v[0]);minZ=Math.min(minZ,v[1]);maxZ=Math.max(maxZ,v[1]);
+        }
+        int left=(int)Math.floor(minX/16), right=(int)Math.ceil(maxX/16);
+        int north=(int)Math.floor(minZ/16), south=(int)Math.ceil(maxZ/16);
+        if((long)(right-left)*(south-north)>32768){AreaTerrainMessage.progress(p,area,"范围超过32768区块");return null;}
+        var targets=new ArrayList<ChunkPos>();
+        for(int z=north;z<south;z++)for(int x=left;x<right;x++)
+            if(MapPolygon.intersectsRect(shape,x*16,z*16,x*16+16,z*16+16))targets.add(new ChunkPos(x,z));
+        if(targets.isEmpty())return null;
+        targets.sort(Comparator.comparingDouble(c->Math.hypot(c.getMiddleBlockX()-p.getX(),c.getMiddleBlockZ()-p.getZ())));
+        job=new Job(p.getUUID(),p.serverLevel(),area,shape,expand,targets);
+        report(p);return job.id;
+    }
+    private static void report(ServerPlayer p){
+        Progress s=job.progress();
+        AreaTerrainMessage.progress(p,s.area(),"草稿 "+s.state()+" · "+s.done()+" / "+s.total()+" · 缺失 "+s.missing()+" · 失败 "+s.failed());
     }
     public static void cancel(ServerPlayer p){
-        if(job!=null&&(job.author.equals(p.getUUID())||p.hasPermissions(2))){com.biyi.atlas.net.AreaTerrainMessage.progress(p,job.area,"已取消区域加载，保留原底图");job=null;p.displayClientMessage(Component.literal("区域准备已取消，未发布半成品"),false);}
+        if(owner(p)&&job.state==State.RUNNING){job.state=State.PAUSED;report(p);}
     }
+    public static void resume(ServerPlayer p,UUID task){
+        if(!owner(p)||!job.id.equals(task)||job.state==State.RUNNING)return;
+        job.queue.addAll(job.missing);job.missing.clear();
+        job.queue.addAll(job.failed);job.failed.clear();
+        if(!job.queue.isEmpty())job.state=State.RUNNING;
+        report(p);
+    }
+    public static void discard(ServerPlayer p,UUID task){if(owner(p)&&job.id.equals(task))job=null;}
     @SubscribeEvent public static void tick(TickEvent.ServerTickEvent event){
-        if(event.phase!=TickEvent.Phase.END||job==null||--cooldown>0)return;
-        cooldown=1;Job j=job;
-        var p=j.server.getPlayerList().getPlayer(j.author);
-        if(p==null||(!p.isCreative()&&!p.hasPermissions(2))){job=null;return;}
-        var current=AtlasRegionRegistry.entry(j.area);
-        if(current==null||!sameShape(current,j.definition)){
-            job=null;p.displayClientMessage(Component.literal("区域边界或层级已改变，准备已取消，请重新开始"),false);return;
+        if(event.phase!=TickEvent.Phase.END || job==null || job.level.getServer()!=event.getServer())return;
+        var p=event.getServer().getPlayerList().getPlayer(job.author);
+        if(p==null || !owner(p)){job=null;return;}
+        if(!job.area.isEmpty()){
+            var a=AtlasRegionRegistry.entry(job.area);
+            if(a==null||!a.mapArea()||a.layer()!=0||!a.dimension().equals(job.level.dimension().location().toString())
+                    ||!Arrays.deepEquals(a.outline().toArray(),job.outline.toArray())){
+                AreaTerrainMessage.progress(p,job.area,"区域已改变，请重新采样");job=null;return;
+            }
         }
-        long deadline=System.nanoTime()+6_000_000L;
-        int processed=0;
-        do{
-        int[] chunk=j.chunks.get(j.next);
-        try{
-            j.level.getChunk(chunk[0],chunk[1]);
-            if(!SurfaceSurvey.sample(j.level,j.data,chunk[0],chunk[1]))j.failed++;
-        }catch(Exception failure){j.failed++;com.mojang.logging.LogUtils.getLogger().warn("区域采样失败",failure);}
-        j.next++;
-        }while(j.next<j.chunks.size()&&++processed<4&&System.nanoTime()<deadline);
-        if(j.server.getTickCount()%20==0){
-            String text="区域加载："+j.next+" / "+j.chunks.size()+" 区块";
-            p.displayClientMessage(Component.literal(text),true);com.biyi.atlas.net.AreaTerrainMessage.progress(p,j.area,text);
-        }
-        if(j.data.size()>0&&j.next<j.chunks.size()&&System.currentTimeMillis()-j.previewAt>=5000){
-            j.previewAt=System.currentTimeMillis();com.biyi.atlas.net.AreaTerrainMessage.previewPrepared(p,j.area,j.data);
-        }
-        if(j.next==j.chunks.size()){
-            job=null;
-            if(j.failed>0)p.displayClientMessage(Component.literal("其中 "+j.failed+" 区块有空列或采样失败，缺失位置保持空白"),false);
-            if(j.data.size()==0){p.displayClientMessage(Component.literal("区域没有有效地表，未发布"),false);return;}
-            com.biyi.atlas.net.AreaTerrainMessage.storePrepared(p,j.area,j.data);
-        }
+        if(job.state!=State.RUNNING)return;
+        step(job);
+        if(job.state!=State.RUNNING||event.getServer().getTickCount()%20==0)report(p);
     }
-    @SubscribeEvent public static void stop(net.minecraftforge.event.server.ServerStoppedEvent event){if(job!=null&&job.server==event.getServer())job=null;}
-    private static boolean sameShape(AtlasRegionRegistry.Entry a,AtlasRegionRegistry.Entry b){
-        if(!a.dimension().equals(b.dimension())||a.layer()!=b.layer()||a.outline().size()!=b.outline().size())return false;
-        for(int i=0;i<a.outline().size();i++)if(!java.util.Arrays.equals(a.outline().get(i),b.outline().get(i)))return false;
-        return true;
+    static void step(Job job){
+        if(job.state!=State.RUNNING)return;
+        var pos=job.queue.element();
+        try{advance(job,pos);}
+        catch(RuntimeException e){
+            com.mojang.logging.LogUtils.getLogger().warn("草稿采样失败 {}",pos,e);
+            job.failed.add(pos);finishTile(job);
+        }
+        if(job.queue.isEmpty())job.state=job.missing.isEmpty()&&job.failed.isEmpty()?State.COMPLETE:State.PARTIAL;
+
+    }
+    private static void finishTile(Job j){
+        j.queue.remove();j.column=0;j.columns=new NativeSurfaceTile.Column[256];j.encoding=null;j.generation=null;j.stored=null;
+    }
+    private static void advance(Job j,ChunkPos pos){
+        if(j.encoding!=null){
+            if(!j.encoding.isDone())return;
+            byte[] bytes=j.encoding.join();
+            if(j.bytes+bytes.length>MAX_BYTES){j.failed.add(pos);j.state=State.PAUSED;}
+            else {j.tiles.put(pos,bytes);j.bytes+=bytes.length;}
+            finishTile(j);return;
+        }
+        ChunkAccess chunk=j.level.getChunkSource().getChunkNow(pos.x,pos.z);
+        if(chunk==null && !j.expand){
+            if(j.stored==null){
+                var height=net.minecraft.world.level.LevelHeightAccessor.create(j.level.getMinBuildHeight(),j.level.getHeight());
+                var registry=j.level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+                j.stored=j.level.getChunkSource().chunkMap.read(pos).thenApplyAsync(tag->
+                        tag.map(t->StoredSurveyChunk.read(height,registry,pos,t)).orElse(null));
+            }
+            if(!j.stored.isDone())return;
+            chunk=j.stored.join();
+        }
+        if(chunk==null && j.expand){
+            if(j.generation==null)j.generation=j.level.getChunkSource().getChunkFuture(pos.x,pos.z,ChunkStatus.FULL,true);
+            if(!j.generation.isDone())return;
+            chunk=j.generation.join().left().orElse(null);
+        }
+        if(chunk==null){j.missing.add(pos);finishTile(j);return;}
+        long deadline=System.nanoTime()+2_000_000L;
+        for(int n=0;n<64 && j.column<256;n++){
+            int i=j.column++, x=pos.getMinBlockX()+(i&15), z=pos.getMinBlockZ()+(i>>4);
+            if(MapPolygon.contains(j.outline,x+.5,z+.5))
+                j.columns[i]=NativeSurfaceTile.read(chunk,x,z,j.level.getMinBuildHeight(),j.level.getMaxBuildHeight()-1);
+            if(System.nanoTime()>=deadline)return;
+        }
+        if(j.column<256)return;
+        var snapshot=new NativeSurfaceTile(pos.x,pos.z,j.columns);
+        j.encoding=CompletableFuture.supplyAsync(()->{
+            try(var out=new ByteArrayOutputStream()){
+                NbtIo.writeCompressed(snapshot.save(),out);return out.toByteArray();
+            }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+        });
+    }
+    @SubscribeEvent public static void stop(net.minecraftforge.event.server.ServerStoppedEvent e){
+        if(job!=null && job.level.getServer()==e.getServer())job=null;
     }
 }

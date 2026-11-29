@@ -1,0 +1,21 @@
+allprojects {
+    if (project.hasProperty("surveySrgUtils")) {
+        repositories.flatDir { dirs project.property("surveySrgUtils") }
+        configurations.configureEach { resolutionStrategy.eachDependency { d ->
+            if (d.requested.group == "net.minecraftforge" && d.requested.name == "srgutils" && d.requested.version == "0.4.11") d.useVersion("0.4.15")
+        } }
+    }
+    plugins.withId("net.minecraftforge.gradle") {
+        sourceSets.main.java.srcDir("tools/survey-gametest")
+        sourceSets.main.resources.srcDir("tools/survey-resources")
+        minecraft.runs {
+            client {
+                property "atlas.survey.qa", "true"
+            }
+            gameTestServer {
+                if(project.hasProperty("surveySamples")) property "atlas.survey.samples", project.file(project.property("surveySamples")).absolutePath
+                property "forge.enabledGameTestNamespaces", "biyi_atlas"
+            }
+        }
+    }
+}

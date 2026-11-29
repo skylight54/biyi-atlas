@@ -1,86 +1,106 @@
 package com.biyi.atlas.client;
 
 import com.biyi.atlas.map.MapViewport;
+import com.biyi.atlas.map.NativeSurfaceTile;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.material.MapColor;
 
-/** A temporary, one-pixel-per-block surface reference around the author. */
-final class EditorSurfaceReference {
-    private static final int SIZE = 256;
+/** Camera-centred rolling atlas. Slots are owned by absolute chunk coordinates. */
+public final class EditorSurfaceReference implements AutoCloseable {
+    private static final int SIDE = 16, SIZE = SIDE * 16;
+    private final Slot[] slots = new Slot[SIDE * SIDE];
+    private record Slot(int cx, int cz, boolean coarse, long refreshed) {}
     private ClientLevel level;
-    private int originX, originZ, next;
-    private long lastTick;
+    private long nextUpdate;
     private DynamicTexture texture;
     private ResourceLocation id;
 
-    void close() {
+    public void close() {
         if (id != null) Minecraft.getInstance().getTextureManager().release(id);
         level = null;
         texture = null;
         id = null;
+        nextUpdate = 0;
+        java.util.Arrays.fill(slots, null);
     }
 
-    void draw(GuiGraphics graphics, MapViewport camera) {
+    public boolean visibleAt(double worldX, double worldZ) {
+        return Double.isFinite(worldX) && Double.isFinite(worldZ)
+                && visibleAt((int)Math.floor(worldX),(int)Math.floor(worldZ));
+    }
+
+    public boolean visibleAt(int worldX, int worldZ) {
+        if (level == null || Minecraft.getInstance().level != level || !AtlasAuthoring.confirmed()) return false;
+        int cx = Math.floorDiv(worldX,16), cz = Math.floorDiv(worldZ,16);
+        var slot = slots[(cz&15)*SIDE+(cx&15)];
+        return slot != null && slot.cx == cx && slot.cz == cz
+                && texture.getPixels().getPixelRGBA(worldX&255,worldZ&255) != 0;
+    }
+
+    public void draw(GuiGraphics graphics, MapViewport camera) {
         var mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) return;
-        int px = mc.player.getBlockX(), pz = mc.player.getBlockZ();
-        if (mc.level != level || Math.abs(px-originX-SIZE/2) >= 64 || Math.abs(pz-originZ-SIZE/2) >= 64) {
+        if (mc.level == null || mc.player == null || !AtlasAuthoring.confirmed()) {
+            close();
+            return;
+        }
+        if (level != mc.level) {
             close();
             level = mc.level;
-            originX = Math.floorDiv(px,16)*16 - SIZE/2;
-            originZ = Math.floorDiv(pz,16)*16 - SIZE/2;
-            next = 0;
-            lastTick = Long.MIN_VALUE;
             texture = new DynamicTexture(new NativeImage(SIZE, SIZE, true));
             id = mc.getTextureManager().register("atlas_surface_reference", texture);
         }
-        if (lastTick != level.getGameTime()) {
-            lastTick = level.getGameTime();
-            // Start at the player and wrap outwards. Refresh also picks up later block edits.
-            for (int i = 0; i < 4; i++) {
-                int cx = (8 + next % 16) % 16, cz = (8 + next / 16) % 16;
-                sample(originX + cx*16, originZ + cz*16);
-                next = (next + 1) % 256;
-            }
-            texture.upload();
+        int cx = (int)Math.floor(camera.centerX()/16), cz = (int)Math.floor(camera.centerZ()/16);
+        long now = System.nanoTime();
+        if (now >= nextUpdate) {
+            nextUpdate = now + 25_000_000L;
+            if (update(camera, cx, cz, now)) texture.upload();
         }
-        int x = (int)Math.round(camera.screenX(originX)), y = (int)Math.round(camera.screenY(originZ));
-        int w = (int)Math.round(camera.screenX(originX+SIZE))-x, h = (int)Math.round(camera.screenY(originZ+SIZE))-y;
-        if (w > 0 && h > 0) graphics.blit(id, x,y,w,h,0,0,SIZE,SIZE,SIZE,SIZE);
+        for (var slot : slots) {
+            if (slot == null || !visible(camera,slot.cx,slot.cz)) continue;
+            int x = (int)Math.round(camera.screenX(slot.cx*16)), z = (int)Math.round(camera.screenY(slot.cz*16));
+            int w = (int)Math.round(camera.screenX(slot.cx*16+16))-x;
+            int h = (int)Math.round(camera.screenY(slot.cz*16+16))-z;
+            if (w>0 && h>0) graphics.blit(id,x,z,w,h,(slot.cx&15)*16,(slot.cz&15)*16,16,16,SIZE,SIZE);
+        }
     }
 
-    private void sample(int x0, int z0) {
-        var pixels = texture.getPixels();
-        var chunk = level.getChunkSource().getChunkNow(Math.floorDiv(x0,16), Math.floorDiv(z0,16));
-        var pos = new BlockPos.MutableBlockPos();
-        for (int x=x0; x<x0+16; x++) {
-            int previous = Integer.MIN_VALUE;
-            for (int z=z0; z<z0+16; z++) {
-                int color = 0;
-                if (chunk != null) {
-                    int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
-                    while (y >= level.getMinBuildHeight()) {
-                        pos.set(x,y,z);
-                        var material = chunk.getBlockState(pos).getMapColor(level,pos);
-                        if (material != MapColor.NONE) {
-                            var brightness = previous == Integer.MIN_VALUE || previous == y ? MapColor.Brightness.NORMAL :
-                                    (previous < y ? MapColor.Brightness.HIGH : MapColor.Brightness.LOW);
-                            color = material.calculateRGBColor(brightness);
-                            previous = y;
-                            break;
-                        }
-                        y--;
-                    }
+    private static boolean visible(MapViewport camera, int cx, int cz) {
+        return camera.screenX(cx*16) < camera.width() && camera.screenX(cx*16+16) > 0
+                && camera.screenY(cz*16) < camera.height() && camera.screenY(cz*16+16) > 0;
+    }
+
+    private boolean update(MapViewport camera, int centerX, int centerZ, long now) {
+        int changed = 0;
+        // Sample a coarse overview before filling in every roof block. Resume around the camera.
+        for (int pass=0;pass<2;pass++) for (int ring=0;ring<=8;ring++) {
+            for (int dz=-ring;dz<=ring;dz++) for (int dx=-ring;dx<=ring;dx++) {
+                if (Math.max(Math.abs(dx),Math.abs(dz))!=ring || dx==8 || dz==8) continue;
+                int cx=centerX+dx, cz=centerZ+dz;
+                if (!visible(camera,cx,cz)) continue;
+                int slot=(cz&15)*SIDE+(cx&15);
+                var old=slots[slot];
+                boolean cached=old!=null && old.cx==cx && old.cz==cz;
+                if ((pass==0 && cached) || (pass==1 && (!cached || !old.coarse && now-old.refreshed<5_000_000_000L))) continue;
+                var chunk=level.getChunkSource().getChunkNow(cx,cz);
+                if (chunk==null) {
+                    if (cached) slots[slot]=null;
+                    continue;
                 }
-                pixels.setPixelRGBA(x-originX,z-originZ,color);
+                int step=pass==0?4:1;
+                for (int z=0;z<16;z+=step) for (int x=0;x<16;x+=step) {
+                    var c=NativeSurfaceTile.read(chunk,cx*16+x,cz*16+z,level.getMinBuildHeight(),level.getMaxBuildHeight()-1);
+                    int color=c==null?0:c.rgba();
+                    for (int v=0;v<step;v++) for (int u=0;u<step;u++)
+                        texture.getPixels().setPixelRGBA((cx&15)*16+x+u,(cz&15)*16+z+v,color);
+                }
+                slots[slot]=new Slot(cx,cz,pass==0,now);
+                if (++changed>=8 || System.nanoTime()-now>=2_000_000L) return true;
             }
         }
+        return changed>0;
     }
 }
