@@ -30,6 +30,17 @@ public final class AtlasUnlockManager {
     private static final String TAG_ROOT = "biyi_atlas";
     private static final String TAG_UNLOCKED = "unlocked";
 
+    private static final java.util.Map<java.util.UUID,Boolean> ROLES = new java.util.HashMap<>();
+
+    @SubscribeEvent
+    public static void checkRole(net.minecraftforge.event.TickEvent.PlayerTickEvent event) {
+        if (event.phase != net.minecraftforge.event.TickEvent.Phase.END ||
+                !(event.player instanceof ServerPlayer player) || player.tickCount % 10 != 0) return;
+        boolean allowed = player.isCreative() || player.hasPermissions(2);
+        if (ROLES.containsKey(player.getUUID()) && ROLES.get(player.getUUID()) != allowed)
+            sync(player, unlocked(player));
+    }
+
     private AtlasUnlockManager() {
     }
 
@@ -92,6 +103,7 @@ public final class AtlasUnlockManager {
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            ROLES.remove(player.getUUID());
             com.biyi.atlas.net.AuthoringUploadMessage.forget(player.getUUID());
         }
     }
@@ -127,6 +139,12 @@ public final class AtlasUnlockManager {
     }
 
     private static void sync(ServerPlayer player, Set<String> ids,String announced) {
+        boolean allowed = player.isCreative() || player.hasPermissions(2);
+        Boolean previous = ROLES.put(player.getUUID(), allowed);
+        if (previous == null || previous != allowed) {
+            AtlasNetwork.sendAuthoringStatus(player, allowed);
+            if (allowed) com.biyi.atlas.net.AreaTerrainMessage.projectSnapshot(player, AtlasServerStore.readText(player.server));
+        }
         AtlasNetwork.CHANNEL.send(net.minecraftforge.network.PacketDistributor.PLAYER.with(()->player),new com.biyi.atlas.net.UnlockRegionMessage(ids,announced));
         // A6 第②步：下发"该玩家可见的区域集合"，客户端据此决定区域级可见性
         AtlasNetwork.sendRegionVisibility(player, AtlasVisibilityService.visibleFor(player));
@@ -136,6 +154,6 @@ public final class AtlasUnlockManager {
         // A6 第②步收尾：按玩家过滤后的道路/地点（未解锁区域的要素根本不下发）
         AtlasNetwork.sendElementGeometry(player);
         // A6 第③步：告知有无编辑权限（非作者客户端将关闭本地写路径）
-        AtlasNetwork.sendAuthoringStatus(player, player.isCreative() || player.hasPermissions(2));
+        com.biyi.atlas.net.AreaTerrainMessage.refreshActive(player);
     }
 }

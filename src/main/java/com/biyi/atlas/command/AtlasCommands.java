@@ -113,6 +113,7 @@ public final class AtlasCommands {
                     AtlasNetwork.sendRegionVisibility(p,com.biyi.atlas.server.AtlasVisibilityService.visibleFor(p));
                     AtlasNetwork.sendRegionGeometry(p,AtlasRegionRegistry.entries());AtlasNetwork.sendElementGeometry(p);
                     if(p.isCreative()||p.hasPermissions(2))com.biyi.atlas.net.AreaTerrainMessage.projectSnapshot(p,json);
+                    com.biyi.atlas.net.AreaTerrainMessage.refreshActive(p);
                 }
                 source.sendSuccess(()->Component.literal("地图工程已导入；旧文件备份："+backup+"。重新进入世界以刷新自定义图标和底图缓存。"),false);
             }else{

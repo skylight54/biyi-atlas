@@ -166,9 +166,9 @@ public final class AtlasRegionRegistry {
             } else {
                 collect(root.get("regions"), out);
             }
-            // 墓碑里的 id 也算"曾经存在"，避免删除后旧许可证立刻报未知
             if (root.has("Removed") && root.get("Removed").isJsonObject()) {
-                collect(root.getAsJsonObject("Removed").get("regions"), out);
+                var ids = root.getAsJsonObject("Removed").get("regions");
+                if (ids != null && ids.isJsonArray()) for (var id : ids.getAsJsonArray()) out.remove(id.getAsString());
             }
         } catch (Exception error) {
             LOGGER.warn("[BiyiAtlas] 读取 {} 失败: {}", file, error.toString());

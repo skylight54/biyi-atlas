@@ -31,7 +31,14 @@ public class AuthoringStatusMessage {
 
     public static void handle(AuthoringStatusMessage message, Supplier<NetworkEvent.Context> context) {
         NetworkEvent.Context ctx = context.get();
-        ctx.enqueueWork(() -> AtlasAuthoring.apply(message.allowed));
+        ctx.enqueueWork(() -> {
+            PublishClient.reset();
+            if (!message.allowed) {
+                com.biyi.atlas.client.AtlasMapSession.reset();
+                com.biyi.atlas.client.AtlasTerrainTiles.reset();
+            }
+            AtlasAuthoring.apply(message.allowed);
+        });
         ctx.setPacketHandled(true);
     }
 }

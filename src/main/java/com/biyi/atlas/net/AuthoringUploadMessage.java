@@ -31,28 +31,30 @@ public class AuthoringUploadMessage {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int CHUNK_SIZE = 24 * 1024;
 
-    private final int transferId;
+    private final UUID transferId;
+    private final String base;
     private final int index;
     private final int total;
     private final byte[] data;
 
-    public AuthoringUploadMessage(int transferId, int index, int total, byte[] data) {
+    public AuthoringUploadMessage(UUID transferId, String base, int index, int total, byte[] data) {
         this.transferId = transferId;
+        this.base = base;
         this.index = index;
         this.total = total;
         this.data = data;
     }
 
     /** 把内容压缩后分块发出的辅助方法。 */
-    public static void sendAll(byte[] content) {
+    public static void sendAll(byte[] content, String base, UUID transferId) {
         byte[] payload = gzip(content);
         int total = Math.max(1, (payload.length + CHUNK_SIZE - 1) / CHUNK_SIZE);
-        int transferId = (int) (System.currentTimeMillis() & 0x7FFFFFFF);
+        if (total > 512) throw new IllegalArgumentException("工程压缩包过大");
         for (int index = 0; index < total; index++) {
             int from = index * CHUNK_SIZE;
             int to = Math.min(payload.length, from + CHUNK_SIZE);
             byte[] chunk = java.util.Arrays.copyOfRange(payload, from, to);
-            AtlasNetwork.CHANNEL.sendToServer(new AuthoringUploadMessage(transferId, index, total, chunk));
+            AtlasNetwork.CHANNEL.sendToServer(new AuthoringUploadMessage(transferId, base, index, total, chunk));
         }
     }
 
@@ -73,7 +75,8 @@ public class AuthoringUploadMessage {
         }
         try (java.util.zip.GZIPInputStream in =
                      new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(data))) {
-            return in.readAllBytes();
+            byte[] raw = in.readNBytes(32 * 1024 * 1024 + 1);
+            return raw.length > 32 * 1024 * 1024 ? new byte[0] : raw;
         } catch (Exception error) {
             LOGGER.warn("[BiyiAtlas] 解压上传内容失败: {}", error.toString());
             return new byte[0];
@@ -81,15 +84,16 @@ public class AuthoringUploadMessage {
     }
 
     public static void encode(AuthoringUploadMessage message, FriendlyByteBuf buffer) {
-        buffer.writeVarInt(message.transferId);
+        buffer.writeUUID(message.transferId);
+        buffer.writeUtf(message.base, 128);
         buffer.writeVarInt(message.index);
         buffer.writeVarInt(message.total);
         buffer.writeByteArray(message.data);
     }
 
     public static AuthoringUploadMessage decode(FriendlyByteBuf buffer) {
-        return new AuthoringUploadMessage(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
-                buffer.readByteArray());
+        return new AuthoringUploadMessage(buffer.readUUID(), buffer.readUtf(128), buffer.readVarInt(), buffer.readVarInt(),
+                buffer.readByteArray(CHUNK_SIZE));
     }
 
     public static void handle(AuthoringUploadMessage message, Supplier<NetworkEvent.Context> context) {
@@ -101,7 +105,8 @@ public class AuthoringUploadMessage {
     // ---------------------------------------------------------------- 服务端组装
 
     /** 正在进行的传输：玩家 uuid+transferId → 分块表。 */
-    private static final Map<String, Map<Integer, byte[]>> TRANSFERS = new HashMap<>();
+    private record Transfer(UUID id, String base, int total, Map<Integer,byte[]> parts) {}
+    private static final Map<UUID, Transfer> TRANSFERS = new HashMap<>();
 
     private static void receive(ServerPlayer player, AuthoringUploadMessage message) {
         if (player == null) {
@@ -109,15 +114,23 @@ public class AuthoringUploadMessage {
         }
         boolean allowed = player.isCreative() || player.hasPermissions(2);
         if (!allowed) {
+            if (message.index == 0) receipt(player, new com.biyi.atlas.map.AreaPublishReceipt(message.transferId.toString(),
+                    "project", com.biyi.atlas.map.AreaPublishReceipt.Outcome.FAILED, message.base, "当前连接无编辑权限"));
             player.displayClientMessage(net.minecraft.network.chat.Component.literal(
                     "[避役图志] 只有作者（创造模式或权限 2）才能上传地图内容"), false);
             return;
         }
-        if (message.total <= 0 || message.total > 4096 || message.index < 0 || message.index >= message.total) {
+        if (message.total <= 0 || message.total > 512 || message.index < 0 || message.index >= message.total) {
             return;
         }
-        String key = player.getUUID() + "#" + message.transferId;
-        Map<Integer, byte[]> chunks = TRANSFERS.computeIfAbsent(key, ignored -> new HashMap<>());
+        UUID key = player.getUUID();
+        Transfer transfer = TRANSFERS.get(key);
+        if (transfer == null || !transfer.id().equals(message.transferId)) {
+            transfer = new Transfer(message.transferId, message.base, message.total, new HashMap<>());
+            TRANSFERS.put(key, transfer);
+        }
+        if (transfer.total() != message.total || !transfer.base().equals(message.base)) return;
+        Map<Integer,byte[]> chunks = transfer.parts();
         chunks.put(message.index, message.data);
         if (chunks.size() < message.total) {
             return;   // 还没收齐
@@ -136,14 +149,19 @@ public class AuthoringUploadMessage {
         }
         byte[] raw = gunzip(assembled.toByteArray());
         if (raw.length == 0) {
+            receipt(player, new com.biyi.atlas.map.AreaPublishReceipt(message.transferId.toString(), "project",
+                    com.biyi.atlas.map.AreaPublishReceipt.Outcome.FAILED, message.base, "无效工程或超过解压限制"));
             return;
         }
         MinecraftServer server = player.server;
-        String existing=AtlasServerStore.readText(server);
-        if(existing!=null&&java.util.Arrays.equals(raw,existing.getBytes(java.nio.charset.StandardCharsets.UTF_8)))return;
-        if (!AtlasServerStore.write(server, raw)) {
-            player.displayClientMessage(net.minecraft.network.chat.Component.literal(
-                    "[避役图志] 服务端保存内容失败，请看日志"), false);
+        try {
+            var result = com.biyi.atlas.map.ProjectRevision.commit(AtlasServerStore.fileOf(server), message.transferId, message.base, raw);
+            receipt(player, result.receipt());
+            if (!result.changed()) return;
+        } catch (Exception error) {
+            receipt(player, new com.biyi.atlas.map.AreaPublishReceipt(message.transferId.toString(), "project",
+                    com.biyi.atlas.map.AreaPublishReceipt.Outcome.FAILED, message.base, "保存失败，请重新进入后重试"));
+            LOGGER.warn("工程提交失败", error);
             return;
         }
         LOGGER.info("[BiyiAtlas] 作者 {} 上传内容：{} 字节（压缩后 {}）",
@@ -155,14 +173,20 @@ public class AuthoringUploadMessage {
             AtlasNetwork.sendRegionVisibility(online, AtlasVisibilityService.visibleFor(online));
             AtlasNetwork.sendRegionGeometry(online, AtlasRegionRegistry.entries());
             AtlasNetwork.sendElementGeometry(online);
+            AreaTerrainMessage.refreshActive(online);
         }
         player.displayClientMessage(net.minecraft.network.chat.Component.literal(
                 "[避役图志] 内容已同步到服务端（" + AtlasRegionRegistry.size() + " 个区域）"), true);
     }
 
+    static void receipt(ServerPlayer player, com.biyi.atlas.map.AreaPublishReceipt receipt) {
+        AtlasNetwork.CHANNEL.send(net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> player),
+                new PublishReceiptMessage(receipt));
+    }
+
     /** 玩家断开时清掉未完成的传输。 */
     public static void forget(UUID playerId) {
         AreaTerrainMessage.forget(playerId);
-        TRANSFERS.keySet().removeIf(key -> key.startsWith(playerId.toString() + "#"));
+        TRANSFERS.remove(playerId);
     }
 }
