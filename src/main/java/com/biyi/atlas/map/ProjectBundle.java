@@ -17,12 +17,18 @@ public final class ProjectBundle {
         Map<String,byte[]> files=new TreeMap<>();
         Path content=world.resolve("data/biyi_atlas_content.json");
         if(!Files.isRegularFile(content))content=game.resolve("biyi_atlas/authored/"+key+"/content.json");
-        var json=JsonParser.parseString(Files.readString(content)).getAsJsonObject();json.addProperty("ProjectSnapshot",true);
+        var json=JsonParser.parseString(Files.readString(content)).getAsJsonObject();json.remove(ProjectRevision.META);json.addProperty("ProjectSnapshot",true);
         files.put("content.json",json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path history=game.resolve("biyi_atlas/authored/"+key+"/content.json.history.json");
+        if(Files.isRegularFile(history) && Files.isRegularFile(history.resolveSibling("content.json"))){
+            if(Files.size(history)+Files.size(history.resolveSibling("content.json"))>MAX)throw new IOException("编辑历史过大");
+            files.put("history.json",Files.readAllBytes(history));
+            files.put("history-base.json",Files.readAllBytes(history.resolveSibling("content.json")));
+        }
         collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"));
         collect(files,"authoring/",game.resolve("biyi_atlas/authoring/"+key));
         collect(files,"local/",game.resolve("biyi_atlas/data/"+key));
-        var manifest=new JsonObject();manifest.addProperty("format",1);manifest.addProperty("scope","atlas-only; excludes world blocks, player unlocks and external mods/resource packs");
+        var manifest=new JsonObject();manifest.addProperty("format",files.containsKey("history.json") ? 2 : 1);manifest.addProperty("scope","atlas-only; excludes world blocks, player unlocks and external mods/resource packs");
         var warnings=new JsonArray();
         if(json.has("Regions"))for(var element:json.getAsJsonObject("Regions").getAsJsonArray("list")){
             var area=element.getAsJsonObject();if(!area.has("mapArea")||!area.get("mapArea").getAsBoolean())continue;
@@ -56,26 +62,37 @@ public final class ProjectBundle {
         try(var zip=new ZipInputStream(Files.newInputStream(archive))){ZipEntry e;while((e=zip.getNextEntry())!=null){
             String n=e.getName();
             if(e.isDirectory()||n.contains("\\")||n.startsWith("/")||n.contains("//")||n.endsWith("/")||Arrays.asList(n.split("/")).contains(".")||Arrays.asList(n.split("/")).contains("..")||n.contains(":"))throw new IOException("无效工程路径");
-            if(!n.equals("manifest.json")&&!n.equals("content.json")&&!n.startsWith("terrain/")&&!n.startsWith("local/")&&!n.startsWith("authoring/"))throw new IOException("未知工程文件："+n);
+            if(!n.equals("manifest.json")&&!n.equals("content.json")&&!n.equals("history.json")&&!n.equals("history-base.json")&&!n.startsWith("terrain/")&&!n.startsWith("local/")&&!n.startsWith("authoring/"))throw new IOException("未知工程文件："+n);
             byte[] b=zip.readNBytes((int)Math.min(MAX-size+1,MAX+1));size+=b.length;
             if(size>MAX||files.size()>20000||files.putIfAbsent(n,b)!=null)throw new IOException("工程大小/重复文件无效");
         }}
         if(!files.containsKey("content.json")||!files.containsKey("manifest.json"))throw new IOException("缺少工程内容/清单");
         var m=JsonParser.parseString(new String(files.get("manifest.json"),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-        if(m.get("format").getAsInt()!=1)throw new IOException("不支持的工程版本");
+        int format=m.get("format").getAsInt();
+        if(format!=1 && format!=2)throw new IOException("不支持的工程版本");
+        if(files.containsKey("history.json")!=files.containsKey("history-base.json"))throw new IOException("撤销历史缺少对应快照");
         var hashes=m.getAsJsonObject("sha256");
         if(hashes.size()!=files.size()-1)throw new IOException("工程清单不完整");
         for(var e:files.entrySet())if(!e.getKey().equals("manifest.json")&&(!hashes.has(e.getKey())||!hash(e.getValue()).equals(hashes.get(e.getKey()).getAsString())))throw new IOException("工程校验失败："+e.getKey());
         var doc=JsonParser.parseString(new String(files.get("content.json"),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-        if(!doc.has("Regions")||!doc.has("Roads")||!doc.has("Places"))throw new IOException("缺少区域/道路/地点定义");
+        for(String key:List.of("Regions","Roads","Places")){
+            if(!doc.has(key) && !doc.has(key.toLowerCase(Locale.ROOT)))throw new IOException("缺少工程段："+key);
+        }
         return files;
     }
     public static Path install(Path archive,Path world,Path game)throws Exception{
         var files=inspect(archive);String key="sp_"+world.toAbsolutePath().normalize().getFileName();
         Path backup=game.resolve("biyi_atlas/project-backups/"+UUID.randomUUID());Files.createDirectories(backup);
         Map<Path,byte[]> writes=new LinkedHashMap<>();
-        writes.put(world.resolve("data/biyi_atlas_content.json"),files.get("content.json"));
-        writes.put(game.resolve("biyi_atlas/authored/"+key+"/content.json"),files.get("content.json"));
+        var authority = JsonParser.parseString(new String(files.get("content.json"),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+        var metadata = new JsonObject();
+        metadata.addProperty("revision", UUID.randomUUID().toString());
+        metadata.add("operations", new JsonObject());
+        authority.add(ProjectRevision.META, metadata);
+        writes.put(world.resolve("data/biyi_atlas_content.json"),authority.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        writes.put(game.resolve("biyi_atlas/authored/"+key+"/content.json"),files.getOrDefault("history-base.json",files.get("content.json")));
+        Path history=game.resolve("biyi_atlas/authored/"+key+"/content.json.history.json");
+        if(files.containsKey("history.json"))writes.put(history,files.get("history.json"));
         for(var e:files.entrySet()){
             String n=e.getKey();Path target=null;
             if(n.startsWith("terrain/"))target=world.resolve("data/biyi_atlas_terrain").resolve(n.substring(8));
@@ -88,6 +105,11 @@ public final class ProjectBundle {
             for(Path root:List.of(world.resolve("data/biyi_atlas_terrain"),game.resolve("biyi_atlas/data/"+key),game.resolve("biyi_atlas/authoring/"+key))){
                 if(Files.isSymbolicLink(root))throw new IOException("目标目录不允许符号链接");
                 if(Files.exists(root)){Path old=backup.resolve("directory-"+roots.size());Files.move(root,old);roots.put(root,old);}
+            }
+            if (!files.containsKey("history.json") && Files.exists(history)) {
+                Path old=backup.resolve("previous-history.json");
+                Files.move(history,old);
+                roots.put(history,old);
             }
             for(var e:writes.entrySet()){
             Path target=e.getKey();if(Files.exists(target)){Path copy=backup.resolve("file-"+saved.size());Files.copy(target,copy);saved.put(target,copy);}

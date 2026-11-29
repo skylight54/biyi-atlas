@@ -10,7 +10,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 /** 服务端 → 客户端的两类消息：打开地图、解锁区域。 */
 public final class AtlasNetwork {
 
-    private static final String PROTOCOL = "5";
+    private static final String PROTOCOL = "6";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(BiyiAtlas.MODID, "main"),
@@ -23,6 +23,9 @@ public final class AtlasNetwork {
 
     public static void register() {
         int id = 0;
+        CHANNEL.registerMessage(101, PublishReceiptMessage.class, PublishReceiptMessage::encode,
+                PublishReceiptMessage::decode, PublishReceiptMessage::handle,
+                java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(100,AreaTerrainMessage.class,AreaTerrainMessage::encode,AreaTerrainMessage::decode,AreaTerrainMessage::handle);
         CHANNEL.registerMessage(id++, OpenAtlasMessage.class,
                 OpenAtlasMessage::encode,
@@ -51,7 +54,7 @@ public final class AtlasNetwork {
         CHANNEL.registerMessage(id++, RegionVisibilityMessage.class,
                 RegionVisibilityMessage::encode,
                 RegionVisibilityMessage::decode,
-                RegionVisibilityMessage::handle);
+                RegionVisibilityMessage::handle, java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, ContentReloadMessage.class,
                 ContentReloadMessage::encode,
                 ContentReloadMessage::decode,
@@ -59,19 +62,19 @@ public final class AtlasNetwork {
         CHANNEL.registerMessage(id++, RegionGeometryMessage.class,
                 RegionGeometryMessage::encode,
                 RegionGeometryMessage::decode,
-                RegionGeometryMessage::handle);
+                RegionGeometryMessage::handle, java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, AuthoringUploadMessage.class,
                 AuthoringUploadMessage::encode,
                 AuthoringUploadMessage::decode,
-                AuthoringUploadMessage::handle);
+                AuthoringUploadMessage::handle, java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER));
         CHANNEL.registerMessage(id++, ElementGeometryMessage.class,
                 ElementGeometryMessage::encode,
                 ElementGeometryMessage::decode,
-                ElementGeometryMessage::handle);
+                ElementGeometryMessage::handle, java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id, AuthoringStatusMessage.class,
                 AuthoringStatusMessage::encode,
                 AuthoringStatusMessage::decode,
-                AuthoringStatusMessage::handle);
+                AuthoringStatusMessage::handle, java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
     }
 
     /**
@@ -91,7 +94,7 @@ public final class AtlasNetwork {
 
     /** 作者上传内容到服务端（压缩分块，A6 第②步）。 */
     public static void sendAuthoringUpload(byte[] content) {
-        AuthoringUploadMessage.sendAll(content);
+        PublishClient.submit(content);
     }
 
     /** 服务端下发区域几何（A6 第②步：联机玩家无需作者本地内容即可看到区域）。 */
