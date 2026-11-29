@@ -50,6 +50,7 @@ public final class ProjectBundle {
         if(!Files.isDirectory(root))return;
         long size=files.values().stream().mapToLong(b->b.length).sum();
         try(var walk=Files.walk(root)){for(var f:walk.filter(Files::isRegularFile).toList()){
+            if (prefix.equals("local/") && root.relativize(f).getName(0).toString().equalsIgnoreCase("players")) continue;
             if(Files.isSymbolicLink(f)||Files.size(f)>MAX)throw new IOException("资源不支持或过大："+f);
             size+=Files.size(f);if(size>MAX)throw new IOException("工程超过256MiB");
             if(files.size()>20000)throw new IOException("工程文件过多");
@@ -97,12 +98,18 @@ public final class ProjectBundle {
             String n=e.getKey();Path target=null;
             if(n.startsWith("terrain/"))target=world.resolve("data/biyi_atlas_terrain").resolve(n.substring(8));
             if(n.startsWith("authoring/"))target=game.resolve("biyi_atlas/authoring/"+key).resolve(n.substring(10));
-            if(n.startsWith("local/"))target=game.resolve("biyi_atlas/data/"+key).resolve(n.substring(6));
+            if(n.startsWith("local/") && !n.substring(6).split("/",2)[0].equalsIgnoreCase("players"))target=game.resolve("biyi_atlas/data/"+key).resolve(n.substring(6));
             if(target!=null)writes.put(target,e.getValue());
         }
         Map<Path,Path> saved=new LinkedHashMap<>(),roots=new LinkedHashMap<>();List<Path> done=new ArrayList<>();
         try{
-            for(Path root:List.of(world.resolve("data/biyi_atlas_terrain"),game.resolve("biyi_atlas/data/"+key),game.resolve("biyi_atlas/authoring/"+key))){
+            Path localData=game.resolve("biyi_atlas/data/"+key);
+            var replaced=new ArrayList<>(List.of(world.resolve("data/biyi_atlas_terrain"),game.resolve("biyi_atlas/authoring/"+key)));
+            if (Files.isSymbolicLink(localData)) throw new IOException("目标目录不允许符号链接");
+            if (Files.isDirectory(localData)) try (var children=Files.list(localData)) {
+                children.filter(child -> !child.getFileName().toString().equalsIgnoreCase("players")).forEach(replaced::add);
+            }
+            for(Path root:replaced){
                 if(Files.isSymbolicLink(root))throw new IOException("目标目录不允许符号链接");
                 if(Files.exists(root)){Path old=backup.resolve("directory-"+roots.size());Files.move(root,old);roots.put(root,old);}
             }

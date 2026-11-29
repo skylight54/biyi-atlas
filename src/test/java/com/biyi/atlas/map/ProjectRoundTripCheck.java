@@ -11,7 +11,11 @@ public final class ProjectRoundTripCheck {
         Path parent=Path.of("build/qa/v16").toAbsolutePath();Files.createDirectories(parent);
         Path root=Files.createTempDirectory(parent,"roundtrip-");
         Path game=root.resolve("receiver"),world=game.resolve("saves/different-world-name");
+        Path privatePins=game.resolve("biyi_atlas/data/sp_different-world-name/players/test/minecraft/overworld.nbt");
+        Files.createDirectories(privatePins.getParent());
+        Files.writeString(privatePins,"receiver-only");
         ProjectBundle.install(source,world,game);
+        if (!Files.readString(privatePins).equals("receiver-only")) throw new AssertionError("Receiver pins overwritten");
         Path again=root.resolve("reexport.biyi.zip");ProjectBundle.export(world,game,again);
         var after=ProjectBundle.inspect(again);
         if(!before.keySet().equals(after.keySet()))throw new AssertionError("Bundle inventory changed after world rename");

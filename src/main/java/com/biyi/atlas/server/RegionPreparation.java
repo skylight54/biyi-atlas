@@ -35,6 +35,9 @@ public final class RegionPreparation {
         final Set<ChunkPos> missing=new LinkedHashSet<>(), failed=new LinkedHashSet<>();
         final int total;
         State state=State.RUNNING;
+        final TerrainSurvey projection = new TerrainSurvey();
+        String baseRevision;
+        boolean finalized;
         int bytes, column, acknowledged;
         NativeSurfaceTile.Column[] columns=new NativeSurfaceTile.Column[256];
         CompletableFuture<byte[]> encoding;
@@ -89,7 +92,7 @@ public final class RegionPreparation {
     }
     private static UUID begin(ServerPlayer p,String area,List<double[]> shape,boolean expand){
         if(!authorized(p)||shape.size()<3)return null;
-        if(job!=null && (job.state==State.RUNNING || !owner(p))){
+        if(job!=null && (job.state==State.RUNNING || (!owner(p) && !(job.finalized && job.state==State.COMPLETE)))){
             AreaTerrainMessage.progress(p,area,"请先结束当前采样任务");return null;
         }
         double minX=Double.POSITIVE_INFINITY,minZ=minX,maxX=-minX,maxZ=-minX;
@@ -106,6 +109,10 @@ public final class RegionPreparation {
         if(targets.isEmpty())return null;
         targets.sort(Comparator.comparingDouble(c->Math.hypot(c.getMiddleBlockX()-p.getX(),c.getMiddleBlockZ()-p.getZ())));
         job=new Job(p.getUUID(),p.serverLevel(),area,shape,expand,targets);
+        if (!area.isEmpty()) {
+            try { job.baseRevision=AreaTerrainMessage.terrainRevision(p,area); }
+            catch (java.io.IOException ex) { AreaTerrainMessage.progress(p,area,"读取底图版本失败"); job=null; return null; }
+        }
         report(p);return job.id;
     }
     private static void report(ServerPlayer p){
@@ -119,7 +126,7 @@ public final class RegionPreparation {
         if(!owner(p)||!job.id.equals(task)||job.state==State.RUNNING)return;
         job.queue.addAll(job.missing);job.missing.clear();
         job.queue.addAll(job.failed);job.failed.clear();
-        if(!job.queue.isEmpty())job.state=State.RUNNING;
+        if(!job.queue.isEmpty() || !job.tiles.isEmpty() || !job.finalized && job.acknowledged>0){job.state=State.RUNNING;job.finalized=false;}
         report(p);
     }
     public static void discard(ServerPlayer p,UUID task){if(owner(p)&&job.id.equals(task))job=null;}
@@ -135,7 +142,31 @@ public final class RegionPreparation {
             }
         }
         if(job.state!=State.RUNNING)return;
-        step(job);
+        if (!job.queue.isEmpty()) step(job);
+        else job.state = job.missing.isEmpty() && job.failed.isEmpty() ? State.COMPLETE : State.PARTIAL;
+        boolean ended = job.state != State.RUNNING;
+        if (!job.area.isEmpty() && (ended || event.getServer().getTickCount()%100 == 0)
+                && (!job.tiles.isEmpty() || ended && !job.finalized && job.acknowledged > 0)) {
+            try {
+                for (byte[] bytes : job.tiles.values()) {
+                    var tile = NbtIo.readCompressed(new java.io.ByteArrayInputStream(bytes));
+                    var projected = new TerrainSurvey();
+                    projected.load(tile.getCompound("terrain"));
+                    job.projection.mergeFrom(projected);
+                }
+                AreaTerrainMessage.storePrepared(p,job.area,job.projection,job.baseRevision,job.state==State.COMPLETE);
+                for (var pos : ready(p,job.id)) acknowledge(p,job.id,pos);
+                job.finalized = ended;
+            } catch (java.util.ConcurrentModificationException conflict) {
+                AreaTerrainMessage.progress(p,job.area,"发布版本已改变，请重新采样");
+                job=null;
+                return;
+            } catch (Exception e) {
+                job.state = State.PAUSED;
+                AreaTerrainMessage.progress(p,job.area,"草稿未签收：" + e.getMessage());
+                return;
+            }
+        }
         if(job.state!=State.RUNNING||event.getServer().getTickCount()%20==0)report(p);
     }
     static void step(Job job){

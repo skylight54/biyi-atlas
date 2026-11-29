@@ -75,7 +75,7 @@ public final class AtlasMapSession {
             AtlasStorage.get(active.dimension()).terrain().mergeFrom(incoming);AtlasStorage.markDirty();
         }
         AtlasPresentation.receive(active,tag);
-        status=(complete()?"区域底图已载入 · ":"正在生成底图 · ")+incoming.size()+" 个采样点";
+        status=tag.getBoolean("draft") ? "作者草稿 · "+incoming.size()+" 个采样点，待发布" : (complete()?"区域底图已载入 · ":"正在生成底图 · ")+incoming.size()+" 个采样点";
     }
     public static void rendering(boolean author,AtlasRegion area){
         renderingAuthor=author;

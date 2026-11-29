@@ -59,6 +59,10 @@ public final class EditorServiceScreen extends Screen {
         int left = Math.max(10, (width - 320) / 2);
         String[] lines = {"作者设置 · " + (editor.canResume() ? "已获编辑授权" : "编辑权限已暂停"),
                 AtlasAiBridge.connectionStatus(), AtlasMapSession.status(), AtlasMapSession.preparation()};
+        var receipt = com.biyi.atlas.net.PublishClient.lastReceipt();
+        if (receipt != null) g.drawString(font,font.plainSubstrByWidth(
+                "最近回执 · "+receipt.areaId()+" "+receipt.outcome()+" "+receipt.reason(),width-left*2),
+                left,height-13,0xffeee7d6,false);
         int top = 8;
         for (var line : lines) {
             g.drawString(font, font.plainSubstrByWidth(line, width - left * 2), left, top, 0xffeee7d6, false);

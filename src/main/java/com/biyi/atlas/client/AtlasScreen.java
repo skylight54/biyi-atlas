@@ -90,6 +90,8 @@ public class AtlasScreen extends Screen {
     private final List<AtlasButton> buttons = new ArrayList<>();
     private enum UiSection {WORKFLOW,TOOLS,REGIONS,WAYPOINT,INSPECTOR,VIEW,PERSONAL,SETTINGS,AI,CHROME}
     private UiSection buildingSection=UiSection.TOOLS,drawerSection=UiSection.TOOLS;
+    private final EditorWorkbench bench = new EditorWorkbench();
+    private int journeyTiles;
     private boolean drawerOpen;
     private boolean mapDragAllowed;
     private int drawerScroll,drawerMaxScroll;
@@ -111,7 +113,7 @@ public class AtlasScreen extends Screen {
     private int layoutWidth, layoutHeight;
     private AtlasUiLayout.Frame uiFrame() {
         if (layoutFrame == null || layoutWidth != width || layoutHeight != height) {
-            layoutFrame = AtlasUiLayout.frame(width, height, authorMode);
+            layoutFrame = authorMode ? EditorWorkbench.frame(width, height) : AtlasUiLayout.frame(width, height, false);
             layoutWidth = width;
             layoutHeight = height;
         }
@@ -128,7 +130,7 @@ public class AtlasScreen extends Screen {
         java.util.List<AtlasButton> shown=new ArrayList<>();
         for(var b:buttons){
             b.visible=false;
-            boolean belongs=b.section==drawerSection||(drawerSection==UiSection.REGIONS&&b.section==UiSection.WORKFLOW);
+            boolean belongs=b.section==drawerSection|| (drawerSection==UiSection.REGIONS && b.section==UiSection.WORKFLOW && b.label.equals("画区域"));
             if(!belongs||!drawerOpen)continue;
             if(b.section==UiSection.REGIONS&&(b.label.startsWith("区域 ▼")||b.label.startsWith("区域 ▶")))continue;
             if(b.section==UiSection.WAYPOINT&&(b.label.startsWith("路标 ▼")||b.label.startsWith("路标 ▶")))continue;
@@ -157,6 +159,49 @@ public class AtlasScreen extends Screen {
             b.visible=b.y>=contentTop&&b.y+b.h<=frame.contentBottom();
         }
         buildingSection=UiSection.CHROME;
+        if (this instanceof EditorAtlasScreen editor) {
+            boolean drawing = tool == Tool.REGION || tool == Tool.ROAD;
+            for (var c : EditorWorkbench.controls(width, height, drawing)) {
+                var action = c.action();
+                var button = new AtlasButton(c.x(), c.y(), c.width(), 18, action.label, null, () -> {
+                    switch (action) {
+                        case SETTINGS -> minecraft.setScreen(new EditorServiceScreen(editor));
+                        case TREE -> openDrawer(UiSection.REGIONS);
+                        case PROPERTIES -> openDrawer(UiSection.INSPECTOR);
+                        case TOOLS -> openDrawer(UiSection.TOOLS);
+                        case PROJECT -> openDrawer(UiSection.WORKFLOW);
+                        case CLOSE -> onClose();
+                        case PREVIEW -> {
+                            if (selectedRegion != null && selectedRegion.mapArea() && AtlasUnlocks.isVisible(selectedRegion.id()))
+                                AtlasMapSession.select(selectedRegion);
+                            editor.openPreview(this, dimension, viewLayer);
+                        }
+                        case REFERENCE, BASE, ART -> {
+                            bench.surface = EditorWorkbench.Surface.valueOf(action.name());
+
+                            rebuildButtons();
+                        }
+                        case UNDO -> {
+                            var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
+                            if (drawing && !points.isEmpty()) points.remove(points.size()-1);
+                            else moveEditHistory(false);
+                        }
+                        case CANCEL -> { if (tool == Tool.REGION) pendingRegion.clear(); else pendingRoad.clear(); }
+                        case FINISH -> { if (tool == Tool.REGION) finishRegion(); else if (tool == Tool.ROAD) finishRoad(); }
+                    }
+                });
+                button.selected = action.name().equals(bench.surface.name())
+                        || drawerOpen && switch (action) {
+                            case TREE -> drawerSection == UiSection.REGIONS;
+                            case TOOLS -> drawerSection == UiSection.TOOLS;
+                            case PROPERTIES -> drawerSection == UiSection.INSPECTOR;
+                            case PROJECT -> drawerSection == UiSection.WORKFLOW;
+                            default -> false;
+                        };
+                buttons.add(button);
+            }
+            return;
+        }
         var nav=new ArrayList<UiSection>();
         nav.add(UiSection.PERSONAL);
         if(authorMode)nav.add(UiSection.TOOLS);
@@ -287,6 +332,7 @@ public class AtlasScreen extends Screen {
         super(Component.literal(AtlasStyle.INSTANCE.title()));
         this.authorMode = authorMode;
         this.drawerOpen=authorMode;
+        if (authorMode) drawerSection = UiSection.REGIONS;
         Minecraft minecraft = Minecraft.getInstance();
         this.dimension = minecraft.level != null
                 ? minecraft.level.dimension().location()
@@ -445,17 +491,18 @@ public class AtlasScreen extends Screen {
         if(!authorMode)viewArea=AtlasMapSession.active();
         if(revealRegion!=null&&viewArea==null)viewArea=revealRegion;
         AtlasMapSession.rendering(authorMode,viewArea);
-        if (viewLayer == 0 && dimension.equals(Level.OVERWORLD.location())) {
+        if ((!authorMode || bench.surface == EditorWorkbench.Surface.BASE) && viewLayer == 0 && dimension.equals(Level.OVERWORLD.location())) {
             AtlasTerrainTiles.render(graphics, authorMode?AtlasStorage.get(dimension).terrain():AtlasMapSession.terrain(),
                     this.width, this.height, centerX, centerZ, pixelsPerBlock,
                     (x, z) -> (authorMode||AtlasMapSession.inside(x,z))&&elementVisible(AtlasVisibility.Kind.MARKER, null, x, z));
         }
         var artArea=AtlasMapSession.active();
-        if(AtlasPresentation.usable(artArea)&&artArea.dimension().equals(dimension)&&artArea.layer()==viewLayer){
+        if((!authorMode || bench.surface == EditorWorkbench.Surface.ART) && AtlasPresentation.usable(artArea)&&artArea.dimension().equals(dimension)&&artArea.layer()==viewLayer){
             double[] b=artArea.bounds();
             AtlasPresentationRenderer.draw(graphics,AtlasPresentation.texture(),AtlasPresentation.registration(),b,artArea.outline(),width,height,centerX,centerZ,pixelsPerBlock);
         }
-        renderJourneyUnderlay(graphics);
+        journeyTiles = 0;
+        if (authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0) renderJourneyUnderlay(graphics);
         // 映像图已停用；旧存档字段仅作兼容保留。
         renderRegions(graphics);
         renderRoads(graphics);
@@ -1308,16 +1355,17 @@ public class AtlasScreen extends Screen {
 
     /** 旅行地图底片：给作者画区域时当参考，不写入任何数据。 */
     private void renderJourneyUnderlay(GuiGraphics graphics) {
-        if (!authorMode || !AtlasAuthoring.confirmed() || !journeyUnderlay) {
+        if (!authorMode || !AtlasAuthoring.confirmed()) {
             return;
         }
         if (minecraft.level == null || !dimension.equals(minecraft.level.dimension().location())) return;
-        if (JourneyMapImport.layer().equals("day")) {
+        {
             if (surfaceReference == null) surfaceReference = new EditorSurfaceReference();
             graphics.enableScissor(MARGIN,MARGIN,width-MARGIN,height-MARGIN);
             try { surfaceReference.draw(graphics, viewport()); }
             finally { graphics.disableScissor(); }
         }
+        if (!journeyUnderlay) return;
         java.nio.file.Path dir = JourneyMapImport.currentLayerDir();
         if (dir == null) {
             return;
@@ -1349,6 +1397,7 @@ public class AtlasScreen extends Screen {
                 float v = (float) ((clip[1] - y0) / (double) (y1 - y0) * region);
                 int uWidth = Math.max(1, (int) Math.ceil((clip[2] - clip[0]) / (double) (x1 - x0) * region));
                 int vHeight = Math.max(1, (int) Math.ceil((clip[3] - clip[1]) / (double) (y1 - y0) * region));
+                journeyTiles++;
                 graphics.setColor(1.0F, 1.0F, 1.0F, 0.9F);
                 graphics.blit(texture, clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1],
                         u, v, uWidth, vHeight, region, region);
@@ -1886,6 +1935,23 @@ public class AtlasScreen extends Screen {
         var header=uiFrame().header();
         AtlasUiTheme.panel(g,header.x(),header.y(),header.width(),header.height());
         String area=viewArea==null?"选择地图区域":viewArea.name();
+        if (authorMode) {
+            g.drawString(font,trimToWidth("制图工作台 · " + area, width - 185),46,13,0xff343f3e,false);
+            var active = AtlasMapSession.active();
+            boolean currentWorld = minecraft.level != null && dimension.equals(minecraft.level.dimension().location());
+            String source = bench.sourceStatus(viewLayer == 0 && currentWorld && surfaceReference != null && surfaceReference.visibleAt(centerX, centerZ),
+                    journeyTiles, viewLayer == 0 && dimension.equals(Level.OVERWORLD.location()) && AtlasStorage.get(dimension).terrain().hasTile(
+                            Math.floorDiv((int)Math.floor(centerX),128), Math.floorDiv((int)Math.floor(centerZ),128)),
+                    active != null && active.dimension().equals(dimension) && active.layer() == viewLayer && AtlasPresentation.usable(active));
+            boolean drawing = tool == Tool.REGION || tool == Tool.ROAD;
+            var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
+            String editing = drawing ? tool.label + " · 待提交 " + points.size() + " 个顶点" :
+                    vertexEditRegion != null ? "拖动边界顶点" : tool.label;
+            AtlasUiTheme.panel(g,5,height-30,width-10,27);
+            g.drawString(font,trimToWidth(source,width-(drawing?140:62)),10,height-27,0xff435952,false);
+            g.drawString(font,trimToWidth(editing,width-(drawing?140:62)),10,height-15,0xff343f3e,false);
+            return;
+        }
         String title=(authorMode?"作者工作台 · ":"图志 · ")+area;
         g.drawString(font,trimToWidth(title,Math.max(40,this.width-160)),16,16,0xFF343F3E,false);
         String scale=(authorMode?AtlasAiBridge.connectionBadge()+" · ":"")+String.format("×%.2f",pixelsPerBlock);
@@ -2081,7 +2147,7 @@ public class AtlasScreen extends Screen {
 
     private boolean insidePanels(double mouseX,double mouseY) {
         var frame=uiFrame();
-        return frame.header().contains(mouseX,mouseY)||inDrawer(mouseX,mouseY);
+        return frame.header().contains(mouseX,mouseY)||inDrawer(mouseX,mouseY)||(authorMode && mouseY >= height-30);
     }
 
     /** 图鉴魔杖要用的"最近选中的区域"。 */
@@ -2717,8 +2783,7 @@ public class AtlasScreen extends Screen {
         int dispX = this.width - MARGIN - DISPLAY_PANEL_W;
         if (this instanceof EditorAtlasScreen editor) {
             editor.rememberView(dimension, viewLayer);
-            buttons.add(new AtlasButton(0, 0, 120, 18, "区域与对象", null, () ->
-                    minecraft.setScreen(new EditorObjectTree(editor, dimension, viewLayer, target -> {
+            java.util.function.Consumer<Object> selectObject = target -> {
                         clearSelection();
                         if (target instanceof AtlasRegion r) { selectedRegion = r; setLastSelectedRegion(r); }
                         else if (target instanceof AtlasPlace p) selectedPlace = p;
@@ -2728,7 +2793,16 @@ public class AtlasScreen extends Screen {
                         drawerOpen = true;
                         drawerScroll = 0;
                         rebuildButtons();
-                    }))));
+            };
+            buildingSection = UiSection.REGIONS;
+            int rowY = 0;
+            if (editor.canResume()) for (var row : EditorObjectTree.rows(dimension, viewLayer)) {
+                buttons.add(new AtlasButton(0, rowY++, 110, 18, row.label(), null, () -> selectObject.accept(row.target())));
+            }
+            buildingSection = UiSection.WORKFLOW;
+            buttons.add(new AtlasButton(0,0,90,18,"工程设置",null,()->openDrawer(UiSection.SETTINGS)));
+            buttons.add(new AtlasButton(0,1,90,18,"镜头与楼层",null,()->openDrawer(UiSection.VIEW)));
+            buttons.add(new AtlasButton(0,2,90,18,"私人路标",null,()->openDrawer(UiSection.WAYPOINT)));
         }
         if(authorMode){
             int barY=MARGIN+58;
@@ -2744,7 +2818,7 @@ public class AtlasScreen extends Screen {
             buttons.add(new AtlasButton(MARGIN+8,barY+20,96,16,"一键加载区域",null,()->{
                 message(selectedRegion==null?"先选择地图范围区域":AtlasMapSession.prepare(selectedRegion.id()));
             }));
-            buttons.add(new AtlasButton(MARGIN+108,barY+20,64,16,"取消准备",null,()->com.biyi.atlas.net.AreaTerrainMessage.cancelPrepare()));
+            buttons.add(new AtlasButton(MARGIN+108,barY+20,64,16,"暂停准备",null,()->com.biyi.atlas.net.AreaTerrainMessage.cancelPrepare()));
             buttons.add(new AtlasButton(MARGIN+212,barY,64,16,"玩家预览",null,()->{
                 if(selectedRegion!=null&&selectedRegion.mapArea()&&AtlasUnlocks.isVisible(selectedRegion.id()))AtlasMapSession.select(selectedRegion);
                 if (this instanceof EditorAtlasScreen editor) editor.openPreview(this, dimension, viewLayer);
@@ -2840,7 +2914,7 @@ public class AtlasScreen extends Screen {
             regionPanelOpen = !regionPanelOpen;
             rebuildButtons();
         }));
-        if (regionPanelOpen) {
+        if (regionPanelOpen && !authorMode) {
             // 玩家侧：只列**已解锁的大区域**（视野单位切换器）；作者侧保留树（含子区域）
             List<AreaRow> rows = new ArrayList<>();
             if (authorMode) {
@@ -2996,11 +3070,11 @@ public class AtlasScreen extends Screen {
                     rebuildButtons();
                 }));
                 buttons.add(new AtlasButton(panelX + 130, contentY + 68, 202, 16,
-                        "实景参考：" + (journeyUnderlay ? "开" : "关") + "（" + JourneyMapImport.layer() + "）",
+                        "旅行图叠加：" + (journeyUnderlay ? "开" : "关") + "（" + JourneyMapImport.layer() + "）",
                         null, () -> {
                     journeyUnderlay = !journeyUnderlay;
                     if (journeyUnderlay && JourneyMapImport.layer().equals("day")) {
-                        message("地表参考已开：旅行图缺片处显示人物附近已加载的方块。");
+                        message("已叠加旅行图；缺片处沿用原生实景。");
                     } else if (journeyUnderlay && JourneyMapImport.currentLayerDir() == null) {
                         message("找不到旅行地图数据：" + JourneyMapImport.diagnostic());
                     } else {
@@ -4391,6 +4465,7 @@ public class AtlasScreen extends Screen {
         if (authorMode) {
             if (keyCode >= org.lwjgl.glfw.GLFW.GLFW_KEY_1 && keyCode <= org.lwjgl.glfw.GLFW.GLFW_KEY_7) {
                 tool = Tool.values()[keyCode - org.lwjgl.glfw.GLFW.GLFW_KEY_1];
+                rebuildButtons();
                 message("当前工具：" + tool.label);
                 return true;
             }
@@ -4479,10 +4554,11 @@ public class AtlasScreen extends Screen {
             g.drawString(font,sectionName(drawerSection),dock.x()+10,dock.y()+10,0xFF343F3E,false);
             String detail=switch(drawerSection){
                 case INSPECTOR->hasSelection()?selectedTitle():"在地图上选择一个对象";
-                case REGIONS->authorMode?(selectedRegion==null?"先选择区域，再准备和发布":"当前："+selectedRegion.name()):"选择已开放的地图范围";
+                case REGIONS->authorMode?(selectedRegion==null?"点选对象查看属性":"当前："+selectedRegion.name()):"选择已开放的地图范围";
                 case TOOLS->"先选操作，再向下选择地点素材";
                 case WAYPOINT->"点击定位，星号可置顶";
                 case VIEW->"层 "+viewLayer+" · "+dimension.getPath();
+                case WORKFLOW->"采集与发布";
                 case SETTINGS->"地图显示与探索规则";
                 case AI->AtlasAiBridge.connectionStatus();
                 default->"";

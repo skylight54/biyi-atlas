@@ -97,7 +97,11 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                     if(m.mode==1 && m.index==0)player.displayClientMessage(net.minecraft.network.chat.Component.literal("区域定义尚未同步或不是地图范围，请稍后重新发布"),false);
                     return;
                 }
-                if(m.mode==4){if(!player.isCreative()&&!player.hasPermissions(2))return;ACTIVE.put(player.getUUID(),m.area);RegionPreparation.start(player,m.area);return;}
+                if(m.mode==4){if(!player.isCreative()&&!player.hasPermissions(2))return;ACTIVE.put(player.getUUID(),m.area);
+                    var task = RegionPreparation.progress(player);
+                    if (task != null && task.area().equals(m.area) && (task.state()==RegionPreparation.State.PAUSED || task.state()==RegionPreparation.State.PARTIAL))
+                        RegionPreparation.resume(player,task.task());
+                    else RegionPreparation.start(player,m.area);return;}
                 if(m.mode==8){
                     try{PresentationStore.select(player,m.area,new String(m.payload,java.nio.charset.StandardCharsets.UTF_8));
                         for(var online:player.server.getPlayerList().getPlayers())if(m.area.equals(ACTIVE.get(online.getUUID())))download(online,m.area);
@@ -157,8 +161,8 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             }
         });ctx.setPacketHandled(true);
     }
-    private static Path file(ServerPlayer p,String id)throws Exception{
-        String hash=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(id.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    private static Path file(ServerPlayer p,String id){
+        String hash=HexFormat.of().formatHex(com.google.common.hash.Hashing.sha256().hashString(id,java.nio.charset.StandardCharsets.UTF_8).asBytes());
         return p.server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("data/biyi_atlas_terrain/"+hash+".nbt");
     }
     private static String revision(CompoundTag stored) {
@@ -202,7 +206,12 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                     && shape.equals(prepared.getString("shape"));
             var data = new TerrainSurvey();
             boolean sameShape = stored != null && shape.equals(stored.getString("shape"));
-            if (useDraft) data.load(prepared);
+            if (useDraft) {
+                if (sameShape && !prepared.getBoolean("complete")) data.load(stored);
+                var projected = new TerrainSurvey();
+                projected.load(prepared);
+                data.mergeFrom(projected);
+            }
             else {
                 if (sameShape) data.load(stored);
                 var delta = new TerrainSurvey();
@@ -217,7 +226,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             next.put("operations", history);
             next.putString("revision", version);
             next.putString("shape", shape);
-            next.putBoolean("complete", useDraft || sameShape && stored.getBoolean("complete"));
+            next.putBoolean("complete", (useDraft && prepared.getBoolean("complete")) || (sameShape && stored.getBoolean("complete")));
             writeTag(path,next);
             reply(player, area, operation, AreaPublishReceipt.Outcome.PUBLISHED, version, "");
             for (var online : player.server.getPlayerList().getPlayers())
@@ -231,31 +240,39 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         AuthoringUploadMessage.receipt(player, new AreaPublishReceipt(operation.toString(), area, outcome, head, reason));
     }
 
-    public static void storePrepared(ServerPlayer player,String id,TerrainSurvey data){
-        if (!player.isCreative() && !player.hasPermissions(2)) return;
-        try {
-            var area = AtlasRegionRegistry.entry(id);
-            if (area == null) return;
-            var filtered = data.filtered((x,z) -> MapPolygon.contains(area.outline(),x,z));
-            if (filtered.size() == 0) throw new IOException("区域内没有有效采样");
-            var tag = filtered.save();
-            tag.putString("shape", PresentationSpec.shape(area.dimension(),area.layer(),area.outline()));
-            Path path = file(player,id);
-            String head = revision(Files.exists(path) ? NbtIo.readCompressed(path.toFile()) : null);
-            tag.putString("baseRevision", head);
-            writeTag(draft(path), tag);
-            tag.putString("revision", head);
-            send(2,id,tag,player);
-            progress(player,id,"草稿准备完成 · "+filtered.size()+" 个样本，等待作者发布");
-        } catch (Exception error) { progress(player,id,"草稿保存失败："+error.getMessage()); }
+    public static String terrainRevision(ServerPlayer player, String id) throws IOException {
+        return terrainRevision(file(player,id));
     }
 
-    public static void previewPrepared(ServerPlayer p,String id,TerrainSurvey data){
-        if (!p.isCreative() && !p.hasPermissions(2)) return;
-        var area=AtlasRegionRegistry.entry(id);if(area==null)return;
-        var tag=data.filtered((x,z)->MapPolygon.contains(area.outline(),x,z)).save();
-        tag.putBoolean("complete",false);send(2,id,tag,p);
+    private static String terrainRevision(Path path) throws IOException {
+        return revision(Files.exists(path) ? NbtIo.readCompressed(path.toFile()) : null);
     }
+
+    /** Persist the author's cumulative projection before releasing its source tiles. */
+    public static void storePrepared(ServerPlayer player, String id, TerrainSurvey data,
+                                     String baseRevision, boolean complete) throws IOException {
+        var area = AtlasRegionRegistry.entry(id);
+        if (area == null || (!player.isCreative() && !player.hasPermissions(2)))
+            throw new IOException("区域或编辑权限已改变");
+        var tag = persistDraft(file(player,id), PresentationSpec.shape(area.dimension(),area.layer(),area.outline()),
+                data, baseRevision, complete);
+        if (id.equals(ACTIVE.get(player.getUUID()))) send(2,id,tag,player);
+    }
+
+    static CompoundTag persistDraft(Path published, String shape, TerrainSurvey data,
+                                    String baseRevision, boolean complete) throws IOException {
+        if (!terrainRevision(published).equals(baseRevision))
+            throw new java.util.ConcurrentModificationException("发布版本已改变，请重新采样");
+        var tag = data.save();
+        tag.putString("shape", shape);
+        tag.putString("baseRevision", baseRevision);
+        tag.putBoolean("complete", complete);
+        tag.putBoolean("draft", true);
+        tag.putString("revision", baseRevision);
+        writeTag(draft(published), tag);
+        return tag;
+    }
+
     public static void refreshActive(ServerPlayer player) {
         String id = ACTIVE.get(player.getUUID());
         if (id == null) return;
