@@ -1,0 +1,32 @@
+diff --git a/src/main/java/com/biyi/atlas/client/EditorSurfaceReference.java b/src/main/java/com/biyi/atlas/client/EditorSurfaceReference.java
+index 63a5837..dae5c06 100644
+--- a/src/main/java/com/biyi/atlas/client/EditorSurfaceReference.java
++++ b/src/main/java/com/biyi/atlas/client/EditorSurfaceReference.java
+@@ -16,12 +16,19 @@ final class EditorSurfaceReference {
+     private static final int SIZE = 256;
+     private ClientLevel level;
+     private int originX, originZ, next;
++    private final boolean[] sampled = new boolean[256];
+     private long lastTick;
++
++    boolean visibleAt(double x, double z) {
++        int cx = (int)Math.floor((x - originX) / 16), cz = (int)Math.floor((z - originZ) / 16);
++        return texture != null && cx >= 0 && cx < 16 && cz >= 0 && cz < 16 && sampled[cz * 16 + cx];
++    }
+     private DynamicTexture texture;
+     private ResourceLocation id;
+ 
+     void close() {
+         if (id != null) Minecraft.getInstance().getTextureManager().release(id);
++        java.util.Arrays.fill(sampled, false);
+         level = null;
+         texture = null;
+         id = null;
+@@ -59,6 +66,7 @@ final class EditorSurfaceReference {
+     private void sample(int x0, int z0) {
+         var pixels = texture.getPixels();
+         var chunk = level.getChunkSource().getChunkNow(Math.floorDiv(x0,16), Math.floorDiv(z0,16));
++        sampled[(z0 - originZ) / 16 * 16 + (x0 - originX) / 16] = chunk != null;
+         var pos = new BlockPos.MutableBlockPos();
+         for (int x=x0; x<x0+16; x++) {
+             int previous = Integer.MIN_VALUE;

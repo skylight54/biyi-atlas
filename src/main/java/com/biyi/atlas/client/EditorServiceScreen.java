@@ -29,7 +29,9 @@ public final class EditorServiceScreen extends Screen {
     @Override
     protected void init() {
         int w = Math.min(width - 20, 320), left = (width - w) / 2;
-        int i = 0, top = Math.min(92, height - 104);
+        int i = 0, top = Math.min(106, height - 104);
+        addRenderableWidget(Button.builder(Component.literal("个人显示偏好"), b -> editor.openDisplaySettings())
+                .bounds(left, top - 23, w, 20).build());
         for (var panel : Panel.values()) {
             var open = panels.get(panel);
             var label = panel.label + (open == null ? " · 服务未接入" : "");

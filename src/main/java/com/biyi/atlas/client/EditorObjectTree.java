@@ -11,7 +11,7 @@ import java.util.*;
 import java.util.function.Consumer;
 
 final class EditorObjectTree extends Screen {
-    private record Row(String label, Object target) {}
+    record Row(String label, Object target) {}
     private final EditorAtlasScreen editor;
     private final ResourceLocation dimension;
     private final int layer;
@@ -27,9 +27,8 @@ final class EditorObjectTree extends Screen {
         this.select = select;
     }
 
-    private void populate() {
-        rows.clear();
-        if (!editor.canResume()) return;
+    static List<Row> rows(ResourceLocation dimension, int layer) {
+        List<Row> rows = new ArrayList<>();
         var content = AtlasContent.get();
         var regions = content.regionsAt(dimension, layer);
         Map<String,List<Row>> objects = new LinkedHashMap<>();
@@ -43,27 +42,29 @@ final class EditorObjectTree extends Screen {
         Map<String,List<AtlasRegion>> children = new HashMap<>();
         for (var r : regions) children.computeIfAbsent(r.parent(), k -> new ArrayList<>()).add(r);
         Set<String> seen = new HashSet<>();
-        for (var r : regions) if (!r.isChild()) append(r, 0, children, objects, seen);
-        for (var r : regions) append(r, 0, children, objects, seen);
+        for (var r : regions) if (!r.isChild()) append(rows, r, 0, children, objects, seen);
+        for (var r : regions) append(rows, r, 0, children, objects, seen);
         objects.values().forEach(rows::addAll);
         for (var point : AtlasStorage.get(dimension).waypoints()) {
             if (point.layer() == layer) rows.add(new Row("私人路标 · " + point.name(), point));
         }
+        return rows;
     }
 
-    private void append(AtlasRegion region, int depth, Map<String,List<AtlasRegion>> children,
+    private static void append(List<Row> rows, AtlasRegion region, int depth, Map<String,List<AtlasRegion>> children,
                         Map<String,List<Row>> objects, Set<String> seen) {
         if (!seen.add(region.id())) return;
         String indent = "  ".repeat(Math.min(depth, 6));
         rows.add(new Row(indent + (region.isChild() ? "子区" : "大区") + " · " + region.name(), region));
         var members = objects.remove(region.id());
         if (members != null) for (var row : members) rows.add(new Row(indent + "  " + row.label(), row.target()));
-        for (var child : children.getOrDefault(region.id(), List.of())) append(child, depth + 1, children, objects, seen);
+        for (var child : children.getOrDefault(region.id(), List.of())) append(rows, child, depth + 1, children, objects, seen);
     }
 
     @Override
     protected void init() {
-        populate();
+        rows.clear();
+        if (editor.canResume()) rows.addAll(rows(dimension, layer));
         int count = Math.max(1, (height - 80) / 22);
         first = Math.max(0, Math.min(first, rows.size() - count));
         int w = Math.min(360, width - 24), x = (width - w) / 2;
