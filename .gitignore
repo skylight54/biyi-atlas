@@ -19,11 +19,42 @@ __pycache__/
 .env
 .env.*
 
-# World captures, source artwork and local development ledgers
-/docs/art/
-/docs/地图界面设计/*.svg
-/docs/地图界面设计/*.jpg
-/docs/地图界面设计/预览.html
-/task_plan.md
-/findings.md
-/progress.md
+# Keep internal notes, map data and instance-specific tooling local.
+/*.md
+!/README.md
+!/CHANGELOG.md
+!/LICENSE.md
+/docs/*
+!/docs/完整地图工程分享.md
+!/docs/地图界面设计/
+/docs/地图界面设计/*
+!/docs/地图界面设计/公开预览/
+/docs/地图界面设计/公开预览/*
+/tools/safe_deploy.ps1
+/saves/
+/world/
+/screenshots/
+/biyi_atlas/
+*.mca
+*.mcr
+level.dat
+level.dat_old
+
+# Only previously reviewed mockups are public.
+!/docs/地图界面设计/公开预览/01-hud.svg
+!/docs/地图界面设计/公开预览/02-region.svg
+!/docs/地图界面设计/公开预览/03-world.svg
+!/docs/地图界面设计/公开预览/04-pin.svg
+!/docs/地图界面设计/公开预览/05-settings.svg
+!/docs/地图界面设计/公开预览/06-workbench.svg
+!/docs/地图界面设计/公开预览/07-author-settings.svg
+!/docs/地图界面设计/公开预览/08-landmark.svg
+!/docs/地图界面设计/公开预览/09-local-floor.svg
+!/docs/地图界面设计/公开预览/10-floor-editor.svg
+!/docs/地图界面设计/公开预览/11-art-review.svg
+!/docs/地图界面设计/公开预览/12-publish.svg
+!/docs/地图界面设计/公开预览/13-place.svg
+!/docs/地图界面设计/公开预览/14-survey.svg
+!/docs/地图界面设计/公开预览/15-unlock.svg
+!/docs/地图界面设计/公开预览/README.md
+!/docs/地图界面设计/公开预览/预览.html

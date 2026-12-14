@@ -6,6 +6,7 @@
 - **不硬截断**：①云朵内部只有很淡的纸色（低 alpha），②贴图整体 alpha 乘一个柔和径向蒙版，
   使贴图自身边界自然淡出（区域多边形的边界另在渲染时用"云朵印章"做羽化）。
 """
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageChops, ImageFilter
 import math
 import random
@@ -101,6 +102,6 @@ mask = mask.filter(ImageFilter.GaussianBlur(SIZE * 0.10))
 alpha = image.getchannel("A")
 image.putalpha(ImageChops.multiply(alpha, mask))
 
-out = r"D:\DSH开发\biyi-atlas\src\main\resources\assets\biyi_atlas\textures\atlas\fog.png"
+out = Path(__file__).resolve().parents[1] / "src/main/resources/assets/biyi_atlas/textures/atlas/fog.png"
 image.save(out)
 print("saved", out, SIZE)
