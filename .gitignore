@@ -31,6 +31,7 @@ __pycache__/
 !/docs/地图界面设计/公开预览/
 /docs/地图界面设计/公开预览/*
 /tools/safe_deploy.ps1
+/work-client-mods.local
 /saves/
 /world/
 /screenshots/

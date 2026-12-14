@@ -156,13 +156,11 @@ tasks.named('test', Test).configure {
 }
 
 // ---------------------------------------------------------------------------
-// Testing against the real work client.
-//
-// PCL isolates mods per version, so the jar goes into the version folder rather
-// than the .minecraft root. Override with -PworkClientMods=... when it moves.
+// Optional local deployment. Prefer -PworkClientMods over the local path file.
 // ---------------------------------------------------------------------------
+def localModsPath = layout.projectDirectory.file('work-client-mods.local')
 def workClientMods = project.findProperty('workClientMods')
-        ?: 'F:/\u907f\u5f79\u8fd9\u4e00\u5757/\u907f\u5f79\u79d1\u5de5\u4f5c\u7aef/.minecraft/versions/1.20.1-Forge_47.4.8/mods'
+        ?: providers.fileContents(localModsPath).asText.orNull?.trim()
 
 tasks.register('copyToWorkClient', Copy) {
     group = 'biyiatlas'
@@ -173,7 +171,12 @@ tasks.register('copyToWorkClient', Copy) {
         exclude '*-sources.jar'
         exclude '*-javadoc.jar'
     }
-    into workClientMods
+    into {
+        if (!workClientMods) {
+            throw new GradleException('Set -PworkClientMods=<path> or put the mods path in work-client-mods.local.')
+        }
+        file(workClientMods)
+    }
     doFirst {
         def dir = file(workClientMods)
         if (!dir.isDirectory()) {
