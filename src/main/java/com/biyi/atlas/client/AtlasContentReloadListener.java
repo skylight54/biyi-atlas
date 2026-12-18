@@ -21,8 +21,12 @@ public class AtlasContentReloadListener extends SimplePreparableReloadListener<V
 
     @Override
     protected void apply(Void unused, ResourceManager resourceManager, ProfilerFiller profiler) {
+        RegionModelScreen.clearViewerCache();
+        InkReliefMap.reset();
         AtlasFogRenderer.reset();
+        EditorSurfaceReference.INSTANCE.close();
         AtlasContent.get().reload(resourceManager, AtlasStorage.currentWorldKey());
+        AtlasServerContent.restoreAfterReload();
     }
 
     /** 进入世界后再重建一次：这时才知道世界标识，能读到对应世界的游戏内编辑内容。 */

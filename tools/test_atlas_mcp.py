@@ -7,6 +7,18 @@ import sys
 from atlas_mcp import call
 
 class BridgeChecks(unittest.TestCase):
+    def test_structure_summary_does_not_require_or_return_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            call(root,"survey_structure",{"region":"test/1","revision":"rev"})
+            req=json.loads((root/"request.json").read_text())
+            self.assertEqual(req["action"],"survey_structure")
+            reply={"id":req["id"],"ok":True,"structureSurvey":{"savedChunks":1}}
+            (root/"response.json").write_text(json.dumps(reply))
+            result=call(root,"read_map",{"request_id":req["id"]})
+            self.assertEqual(len(result["content"]),1)
+            self.assertEqual(json.loads(result["content"][0]["text"]),reply)
+
     def test_request_and_busy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -45,7 +57,7 @@ class BridgeChecks(unittest.TestCase):
             process=subprocess.run([sys.executable,str(Path(__file__).with_name("atlas_mcp.py")),"--game-dir",tmp],input=requests,text=True,capture_output=True,check=True)
             responses=[json.loads(x) for x in process.stdout.splitlines()]
             self.assertEqual(len(responses),2)
-            self.assertEqual(len(responses[1]["result"]["tools"]),8)
+            self.assertIn("survey_structure",{tool["name"] for tool in responses[1]["result"]["tools"]})
     def test_unicode_stdio_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             request={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"publish_area","arguments":{"area":"落日_测试","revision":"abc"}}}

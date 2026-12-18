@@ -15,6 +15,14 @@ public final class ClientEvents {
     }
 
     @SubscribeEvent
+    public static void onWorldRendered(net.minecraftforge.client.event.RenderLevelStageEvent event) {
+        // In Forge 47 AFTER_LEVEL supplies the projection setup stack, without camera rotation.
+        if (event.getStage() == net.minecraftforge.client.event.RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
+            NavigationHud.capture(event);
+        }
+    }
+
+    @SubscribeEvent
     public static void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) {
             return;
@@ -26,6 +34,7 @@ public final class ClientEvents {
             }
         }
         TerrainSurveyor.tick();
+        RegionModelScreen.expireViewerCache(net.minecraft.Util.getMillis());
         AtlasMapSession.tick();
         AtlasUnlockReveal.tick();
         AtlasAiBridge.tick();
@@ -65,9 +74,11 @@ public final class ClientEvents {
 
     @SubscribeEvent
     public static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        EditorSurfaceReference.INSTANCE.close();
         AtlasContent.setInstanceSaveListener(null);
         contentSync.reset();
         uploaded.reset();
+        RegionModelScreen.clearViewerCache();
         AtlasMapSession.reset();
         AtlasUnlockReveal.clear();
         AtlasFogRenderer.reset();
@@ -75,7 +86,7 @@ public final class ClientEvents {
         AtlasHud.clearSession();
         AtlasTerrainTiles.reset();
         TerrainSurveyor.reset();
-        AtlasContent.get().saveAuthored();
+        if (AtlasAuthoring.confirmed()) AtlasContent.get().saveAuthored();
         AtlasStorage.flushAndReset();
         AtlasTracker.clear();
         AtlasRoute.clear();                  // 路线不参与存档，换世界即清（避开 Clairvoyance 的存档残留坑）

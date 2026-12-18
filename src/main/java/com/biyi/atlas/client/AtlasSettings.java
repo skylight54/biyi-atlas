@@ -63,7 +63,7 @@ public final class AtlasSettings {
         return Double.isFinite(value) && value > 0 ? Math.max(.5, Math.min(3, value)) : 1;
     }
     static com.biyi.atlas.map.MapViewport hudCamera(int extent, double x, double z) {
-        return new com.biyi.atlas.map.MapViewport(extent, extent, x, z, heldZoom());
+        return new com.biyi.atlas.map.MapViewport(extent, extent, x, z, .65 * zoom());
     }
 
     public static double heldZoom() { return zoom() * com.biyi.atlas.map.HeldMapView.DEFAULT; }

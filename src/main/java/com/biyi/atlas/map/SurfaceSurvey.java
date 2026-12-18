@@ -6,48 +6,33 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.levelgen.Heightmap;
 
 /** 服务端准备区域和作者客户端调查共用同一采样规则。 */
 public final class SurfaceSurvey {
     private SurfaceSurvey(){}
     public static boolean sample(Level level, TerrainSurvey data, int cx, int cz) {
-        if(level.getChunkSource().getChunkNow(cx,cz)==null)return false;
-        boolean complete = true;
-        for (int z = 0; z < 4; z++) for (int x = 0; x < 4; x++) {
-            int wx = cx * 16 + x * 4, wz = cz * 16 + z * 4;
-            // WORLD_SURFACE 随客户端区块同步；NO_LEAVES 在客户端可能未填充，曾把全图写成 minY-1。
-            BlockPos surface = findSurface(level, wx, wz);
-            if (surface == null) { complete = false; continue; }
-            var biome = level.getBiome(surface);
-            var state = level.getBlockState(surface);
-            int kind = kind(state, biome, surface);
-            data.put(cx * 4 + x, cz * 4 + z, surface.getY(), kind);
-            int mask=0;
-            boolean maskComplete=true;
-            for(int dz=0;dz<4;dz++)for(int dx=0;dx<4;dx++){
-                BlockPos p=(dx==0&&dz==0)?surface:findSurface(level,wx+dx,wz+dz);
-                if(p==null){maskComplete=false;continue;}
-                if(isBuilding(level.getBlockState(p)))mask|=1<<(dz*4+dx);
-            }
-            if(maskComplete)data.putStructure(cx*4+x,cz*4+z,mask);
+        var chunk = level.getChunkSource().getChunkNow(cx,cz);
+        if(chunk==null)return false;
+        var relief = new ReliefBlocks.Sampler(chunk,level.getSeaLevel());
+        var light=SurveyLight.live(level);
+        var columns=new NativeSurfaceTile.Column[256];
+        boolean complete=true;
+        for(int z=0;z<16;z++)for(int x=0;x<16;x++){
+            var column=NativeSurfaceTile.read(chunk,cx*16+x,cz*16+z,
+                    level.getMinBuildHeight(),level.getMaxBuildHeight()-1,light);
+            columns[z*16+x]=column;
+            if(column==null)complete=false;
         }
+        var tile=new NativeSurfaceTile(cx,cz,columns);
+        var projected=tile.terrain();
+        for(int z=0;z<4;z++)for(int x=0;x<4;x++){
+            int gx=cx*4+x,gz=cz*4+z;
+            if(projected.has(gx,gz))projected.putRelief(gx,gz,relief.sample(chunk,gx,gz,tile));
+        }
+        data.mergeFrom(projected);
         return complete;
     }
 
-    private static BlockPos findSurface(Level level, int x, int z) {
-        int min = level.getMinBuildHeight(), max = level.getMaxBuildHeight();
-        int y = level.getHeightmapPos(Heightmap.Types.WORLD_SURFACE, new BlockPos(x, min, z)).getY() - 1;
-        // 高度图未就绪时有限度地回退到实际方块列，不缓存虚假的虚空高度。
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        int found = com.biyi.atlas.map.TerrainSurface.find(y, min, max, candidate -> {
-            pos.set(x, candidate, z);
-            var state = level.getBlockState(pos);
-            return !state.isAir() && !state.is(BlockTags.LEAVES)
-                    && (!state.is(BlockTags.LOGS)||isBuilding(state));
-        });
-        return found == Integer.MIN_VALUE ? null : new BlockPos(x, found, z);
-    }
     static int kind(net.minecraft.world.level.block.state.BlockState state, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome, BlockPos pos) {
         String id = biome.unwrapKey().map(k -> k.location().getPath()).orElse("");
         int kind = TerrainSurvey.LAND;

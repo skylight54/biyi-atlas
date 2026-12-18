@@ -1,7 +1,18 @@
 package com.biyi.atlas.map;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.Set;
 
 /** 四格采样网格，独立于历史 biome 调色板；有符号高度支持负 Y。 */
 public final class TerrainSurvey {
@@ -28,6 +39,65 @@ public final class TerrainSurvey {
         return (mask&(1<<bit))!=0;
     }
     private final Long2IntOpenHashMap samples = new Long2IntOpenHashMap();
+    private final Long2ObjectOpenHashMap<ReliefBlocks.Cell> relief = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<int[]> ground = new Long2ObjectOpenHashMap<>();
+
+    private final Long2ObjectOpenHashMap<int[]> scenes = new Long2ObjectOpenHashMap<>();
+
+    public boolean hasScene(){return !scenes.isEmpty();}
+    public int[] sceneAt(int gx,int gz){return scenes.get(AtlasMapData.key(gx,gz));}
+    public void putScene(int gx,int gz,int[] columns){
+        long key=AtlasMapData.key(gx,gz);
+        if(columns==null)scenes.remove(key);
+        else if(columns.length==16)scenes.put(key,columns);
+    }
+
+    /** The 16 column samples are shared as an immutable snapshot. */
+    public int[] groundAt(int gx,int gz){return ground.get(AtlasMapData.key(gx,gz));}
+
+    public void putGround(int gx,int gz,int[] columns){
+        long key=AtlasMapData.key(gx,gz);
+        if(columns==null)ground.remove(key);
+        else if(columns.length==16)ground.put(key,columns);
+    }
+
+    /** Run arrays are immutable snapshots, shared with the background rasterizer. */
+    public ReliefBlocks.Cell reliefAt(int gx, int gz) {
+        return relief.get(AtlasMapData.key(gx, gz));
+    }
+
+    public void putRelief(int gx, int gz, ReliefBlocks.Cell cell) {
+        long key = AtlasMapData.key(gx, gz);
+        if (cell == null || cell.runs().length == 0) relief.remove(key);
+        else {
+            relief.put(key, cell);
+            // Tall canopies can exceed the geometry sampler's vertical range.
+            // Keep measured ground only where the runs end above it.
+            int[] fine=ground.get(key);
+            if(fine!=null){
+                int[] runs=cell.runs();
+                boolean needed=false;
+                for(int i=0,j=0;i<16;i++){
+                    if(fine[i]==ReliefGround.NONE)continue;
+                    while(j<runs.length&&ReliefBlocks.column(runs[j])<i)j++;
+                    if(j==runs.length||ReliefBlocks.column(runs[j])!=i||ReliefBlocks.bottom(runs[j])>ReliefGround.height(fine[i])){
+                        needed=true;
+                        break;
+                    }
+                }
+                if(!needed)ground.remove(key);
+            }
+        }
+    }
+
+    public Set<BlockState> reliefMaterials() {
+        Set<BlockState> states = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        for(var cell:relief.values()){
+            if(cell.materials()==null)continue;
+            for(var state:cell.materials())if(state!=null)states.add(state);
+        }
+        return states;
+    }
     private final java.util.Map<Long, Integer> tileRevisions = new java.util.HashMap<>();
     private final java.util.Set<Long> occupiedTiles = new java.util.HashSet<>();
     public boolean hasTile(int x, int z) { return occupiedTiles.contains(AtlasMapData.key(x, z)); }
@@ -48,6 +118,12 @@ public final class TerrainSurvey {
                     ||!allowed.test(x*4.0+4,z*4.0)||!allowed.test(x*4.0,z*4.0+4)
                     ||!allowed.test(x*4.0+2,z*4.0+2))continue;
             copy.samples.put(e.getLongKey(),e.getIntValue());
+            var detail = relief.get(e.getLongKey());
+            if (detail != null) copy.relief.put(e.getLongKey(), detail);
+            var scene=scenes.get(e.getLongKey());
+            if(scene!=null)copy.scenes.put(e.getLongKey(),scene);
+            var columns=ground.get(e.getLongKey());
+            if(columns!=null)copy.ground.put(e.getLongKey(),columns);
             if(structures.containsKey(e.getLongKey()))copy.structures.put(e.getLongKey(),structures.get(e.getLongKey()));
             copy.occupiedTiles.add(AtlasMapData.key(Math.floorDiv(x,32),Math.floorDiv(z,32)));
         }
@@ -72,6 +148,9 @@ public final class TerrainSurvey {
         for(var e:incoming.samples.long2IntEntrySet()){
             int x=AtlasMapData.keyX(e.getLongKey()),z=AtlasMapData.keyZ(e.getLongKey());
             put(x,z,height(e.getIntValue()),kind(e.getIntValue()));
+            putScene(x,z,incoming.scenes.get(e.getLongKey()));
+            putGround(x,z,incoming.ground.get(e.getLongKey()));
+            putRelief(x, z, incoming.relief.get(e.getLongKey()));
         }
         for(var e:incoming.structures.long2IntEntrySet())putStructure(AtlasMapData.keyX(e.getLongKey()),AtlasMapData.keyZ(e.getLongKey()),e.getIntValue());
     }
@@ -80,8 +159,14 @@ public final class TerrainSurvey {
         int before = samples.size();
         var entries = samples.long2IntEntrySet().iterator();
         while (entries.hasNext()) {
-            int h = height(entries.next().getIntValue());
-            if (h < minHeight || h >= maxHeight) entries.remove();
+            var entry = entries.next();
+            int h = height(entry.getIntValue());
+            if (h < minHeight || h >= maxHeight) {
+                relief.remove(entry.getLongKey());
+                scenes.remove(entry.getLongKey());
+                ground.remove(entry.getLongKey());
+                entries.remove();
+            }
         }
         return before - samples.size();
     }
@@ -103,27 +188,123 @@ public final class TerrainSurvey {
     }
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
-        long[] keys = new long[samples.size()];
+        long[] keys = samples.keySet().toLongArray();
+        if(!ground.isEmpty()||hasScene())Arrays.sort(keys);
         int[] values = new int[keys.length];
-        int i = 0;
-        for (var entry : samples.long2IntEntrySet()) {
-            keys[i] = entry.getLongKey();
-            values[i++] = entry.getIntValue();
-        }
+        for(int i=0;i<keys.length;i++)values[i]=samples.get(keys[i]);
         tag.putInt("version", 1);
         tag.putLongArray("keys", keys);
         tag.putIntArray("values", values);
-        long[] buildingKeys=new long[structures.size()];
+        // Spatial ordering keeps neighboring materials within the compression window.
+        long[] buildingKeys=structures.keySet().toLongArray();
+        Arrays.sort(buildingKeys);
         int[] masks=new int[buildingKeys.length];
-        int b=0;
-        for(var entry:structures.long2IntEntrySet()){buildingKeys[b]=entry.getLongKey();masks[b++]=entry.getIntValue();}
+        for(int i=0;i<buildingKeys.length;i++)masks[i]=structures.get(buildingKeys[i]);
         tag.putLongArray("buildingKeys",buildingKeys);
         tag.putIntArray("buildingMasks",masks);
+        if(hasScene())tag.putByteArray("sceneRelief",saveScene(keys));
+        if(!ground.isEmpty())tag.putByteArray("groundRelief",saveGround(keys,values));
+        if (!relief.isEmpty()) {
+            long[] reliefKeys = relief.keySet().toLongArray();
+            Arrays.sort(reliefKeys);
+            int[] ends = new int[relief.size()];
+            int[] runs = new int[relief.values().stream().mapToInt(value -> value.runs().length).sum()];
+            boolean materialData = relief.values().stream().anyMatch(value -> value.materials() != null);
+            byte[] materialIds = materialData ? new byte[runs.length * 2] : null;
+            var palette = new IdentityHashMap<BlockState,Integer>();
+            var materialTags = new ListTag();
+            int entry = 0, offset = 0;
+            for (long key : reliefKeys) {
+                var value = relief.get(key);
+                int[] cell = value.runs();
+                System.arraycopy(cell, 0, runs, offset, cell.length);
+                if (value.materials() != null) {
+                    for (int j = 0; j < cell.length; j++) {
+                        var state = value.material(j);
+                        if(state==null)continue;
+                        int id = palette.computeIfAbsent(state, material -> {
+                            if(materialTags.size()==65535)return 0;
+                            materialTags.add(NbtUtils.writeBlockState(material));
+                            return materialTags.size();
+                        });
+                        int index=(offset+j)*2;
+                        materialIds[index]=(byte)(id>>>8);
+                        materialIds[index+1]=(byte)id;
+                    }
+                }
+                offset += cell.length;
+                ends[entry++] = offset;
+            }
+            tag.putLongArray("reliefKeys", reliefKeys);
+            tag.putIntArray("reliefEnds", ends);
+            tag.putIntArray("reliefRuns", runs);
+            if(!materialTags.isEmpty()){
+                saveMaterials(tag,materialTags,materialIds);
+            }
+        }
         return tag;
     }
+    // Keep small tiles and legacy two-byte IDs intact. On large maps, assign
+    // the 254 most common states one byte. Zero means no state, 255 escapes a u16.
+    private static void saveMaterials(CompoundTag tag,ListTag palette,byte[] ids){
+        if(ids.length>=131072){
+            int[] counts=new int[palette.size()+1];
+            for(int i=0;i<ids.length;i+=2)counts[(ids[i]&255)<<8|ids[i+1]&255]++;
+            Integer[] order=new Integer[palette.size()];
+            for(int i=0;i<order.length;i++)order[i]=i+1;
+            Arrays.sort(order,(x,y)->Integer.compare(counts[y],counts[x]));
+            int size=ids.length/2;
+            for(int i=254;i<order.length;i++)size+=2*counts[order[i]];
+            if(size<ids.length){
+                var sorted=new ListTag();
+                int[] remap=new int[counts.length];
+                for(int i=0;i<order.length;i++){
+                    sorted.add(palette.get(order[i]-1));
+                    remap[order[i]]=i+1;
+                }
+                byte[] packed=new byte[size];
+                int offset=0;
+                for(int i=0;i<ids.length;i+=2){
+                    int id=remap[(ids[i]&255)<<8|ids[i+1]&255];
+                    if(id>=255){
+                        packed[offset++]=(byte)255;
+                        packed[offset++]=(byte)(id>>>8);
+                    }
+                    packed[offset++]=(byte)id;
+                }
+                tag.put("reliefMaterials",sorted);
+                tag.putByteArray("reliefPackedIds",packed);
+                return;
+            }
+        }
+        tag.put("reliefMaterials",palette);
+        tag.putByteArray("reliefMaterialIds",ids);
+    }
+
+    private static byte[] loadMaterialIds(CompoundTag tag,int runs){
+        if(!tag.contains("reliefPackedIds"))return tag.getByteArray("reliefMaterialIds");
+        byte[] packed=tag.getByteArray("reliefPackedIds");
+        if(packed.length<runs||packed.length>=2L*runs)return new byte[0];
+        byte[] ids=new byte[runs*2];
+        int offset=0;
+        for(int i=0;i<ids.length;i+=2){
+            if(offset>=packed.length)return new byte[0];
+            int id=packed[offset++]&255;
+            if(id==255){
+                if(offset+2>packed.length)return new byte[0];
+                ids[i]=packed[offset++];
+                ids[i+1]=packed[offset++];
+            }else ids[i+1]=(byte)id;
+        }
+        return offset==packed.length?ids:new byte[0];
+    }
+
     public void load(CompoundTag tag) {
         samples.clear();
         structures.clear();
+        relief.clear();
+        ground.clear();
+        scenes.clear();
         occupiedTiles.clear();
         tileRevisions.clear();
         if (tag.getInt("version") != 1) return;
@@ -134,8 +315,134 @@ public final class TerrainSurvey {
             occupiedTiles.add(AtlasMapData.key(Math.floorDiv(AtlasMapData.keyX(keys[i]),32),
                     Math.floorDiv(AtlasMapData.keyZ(keys[i]),32)));
         }
+        if(keys.length==values.length)loadScene(keys,tag.getByteArray("sceneRelief"));
+        loadGround(keys,values,tag.getByteArray("groundRelief"));
         long[] buildingKeys=tag.getLongArray("buildingKeys");
         int[] masks=tag.getIntArray("buildingMasks");
         for(int i=0;i<Math.min(buildingKeys.length,masks.length);i++)structures.put(buildingKeys[i],masks[i]&65535);
+        long[] reliefKeys = tag.getLongArray("reliefKeys");
+        int[] ends = tag.getIntArray("reliefEnds");
+        int[] runs = tag.getIntArray("reliefRuns");
+        if (reliefKeys.length != ends.length) return;
+        var palette = tag.getList("reliefMaterials", Tag.TAG_COMPOUND);
+        byte[] materialIds = loadMaterialIds(tag,runs.length);
+        BlockState[] materials = null;
+        if(!palette.isEmpty()&&palette.size()<=65535&&materialIds.length==(long)runs.length*2){
+            materials = new BlockState[palette.size()+1];
+            var blocks=BuiltInRegistries.BLOCK.asLookup();
+            for(int i=0;i<palette.size();i++){
+                var state=NbtUtils.readBlockState(blocks,palette.getCompound(i));
+                if(!state.isAir())materials[i+1]=state;
+            }
+        }
+        int offset = 0;
+        for (int i = 0; i < ends.length; i++) {
+            int end = ends[i];
+            if (end <= offset || end > runs.length) break;
+            if (samples.containsKey(reliefKeys[i])) {
+                BlockState[] cellMaterials=null;
+                if(materials!=null){
+                    for(int j=offset;j<end;j++){
+                        int id=(materialIds[j*2]&255)<<8 | materialIds[j*2+1]&255;
+                        if(id==0||id>=materials.length||materials[id]==null)continue;
+                        if(cellMaterials==null)cellMaterials=new BlockState[end-offset];
+                        cellMaterials[j-offset]=materials[id];
+                    }
+                }
+                relief.put(reliefKeys[i],new ReliefBlocks.Cell(Arrays.copyOfRange(runs,offset,end),cellMaterials));
+            }
+            offset = end;
+        }
+    }
+
+    // Cell bitmap distinguishes old samples from measured open sky. Two 16-bit
+    // masks store only non-default lights and canopy data, in separate streams.
+    private byte[] saveScene(long[] keys){
+        byte[] present=new byte[(keys.length+7)/8];
+        var body=new ByteArrayOutputStream();
+        for(int i=0;i<keys.length;i++){
+            int[] columns=scenes.get(keys[i]);
+            if(columns==null)continue;
+            present[i>>3]|=(byte)(1<<(i&7));
+            int light=0,canopy=0;
+            for(int j=0;j<16;j++){
+                if((columns[j]&255)!=0)light|=1<<j;
+                if((columns[j]>>>8)!=0)canopy|=1<<j;
+            }
+            body.write(light);body.write(light>>>8);
+            body.write(canopy);body.write(canopy>>>8);
+            for(int v:columns)if((v&255)!=0)body.write(v);
+            for(int v:columns)if((v>>>8)!=0){
+                body.write(v>>>8);body.write(v>>>16);body.write(v>>>24);
+            }
+        }
+        byte[] result=Arrays.copyOf(present,present.length+body.size());
+        System.arraycopy(body.toByteArray(),0,result,present.length,body.size());
+        return result;
+    }
+
+    private void loadScene(long[] keys,byte[] data){
+        int offset=(keys.length+7)/8;
+        if(data.length<offset)return;
+        for(int i=0;i<keys.length;i++){
+            if((data[i>>3]&(1<<(i&7)))==0)continue;
+            if(offset+4>data.length){scenes.clear();return;}
+            int light=(data[offset++]&255)|(data[offset++]&255)<<8;
+            int canopy=(data[offset++]&255)|(data[offset++]&255)<<8;
+            if(data.length-offset<Integer.bitCount(light)+3*Integer.bitCount(canopy)){scenes.clear();return;}
+            int[] columns=new int[16];
+            for(int j=0;j<16;j++)if((light&(1<<j))!=0)columns[j]=data[offset++]&255;
+            for(int j=0;j<16;j++)if((canopy&(1<<j))!=0)
+                columns[j]|=(data[offset++]&255)<<8|(data[offset++]&255)<<16|data[offset++]<<24;
+            scenes.put(keys[i],columns);
+        }
+    }
+
+    private byte[] saveGround(long[] keys,int[] values){
+        byte[] present=new byte[(keys.length+7)/8];
+        var body=new ByteArrayOutputStream(ground.size()*16);
+        for(int i=0;i<keys.length;i++){
+            int[] columns=ground.get(keys[i]);
+            if(columns==null)continue;
+            present[i>>3]|=(byte)(1<<(i&7));
+            int previous=height(values[i]);
+            for(int sample:columns){
+                if(sample==ReliefGround.NONE){body.write(15);continue;}
+                int y=ReliefGround.height(sample),style=ReliefGround.style(sample);
+                int delta=y-previous;
+                if(delta>=-7&&delta<=7)body.write((delta+7)<<4|style);
+                else{
+                    body.write(240|style);
+                    body.write(y>>>8);
+                    body.write(y);
+                }
+                previous=y;
+            }
+        }
+        byte[] result=Arrays.copyOf(present,present.length+body.size());
+        System.arraycopy(body.toByteArray(),0,result,present.length,body.size());
+        return result;
+    }
+
+    private void loadGround(long[] keys,int[] values,byte[] data){
+        int offset=(keys.length+7)/8;
+        if(data.length<offset||keys.length!=values.length)return;
+        for(int i=0;i<keys.length;i++){
+            if((data[i>>3]&(1<<(i&7)))==0)continue;
+            int[] columns=new int[16];
+            int previous=height(values[i]);
+            for(int j=0;j<columns.length;j++){
+                if(offset>=data.length)return;
+                int encoded=data[offset++]&255,style=encoded&15;
+                if(style==15){columns[j]=ReliefGround.NONE;continue;}
+                int delta=encoded>>>4;
+                if(delta==15){
+                    if(offset+2>data.length)return;
+                    previous=(short)((data[offset++]&255)<<8|(data[offset++]&255));
+                }else previous+=delta-7;
+                columns[j]=ReliefGround.pack(previous,style);
+            }
+            ground.put(keys[i],columns);
+        }
     }
 }

@@ -10,9 +10,9 @@ import net.minecraft.resources.ResourceLocation;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 /**
  * 服务端下发的**区域几何**（A6 第②步）。
@@ -25,8 +25,22 @@ public final class AtlasServerContent {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    /** 服务端来源的区域 id（不参与本地保存，避免把服务端下的数据写回作者文件）。 */
-    private static final Set<String> SERVER_REGION_IDS = new LinkedHashSet<>();
+    /** 当前连接的服务端区域（不参与本地保存，避免把服务端下的数据写回作者文件）。 */
+    private static final Map<String,AtlasRegion> SERVER_REGIONS = new LinkedHashMap<>();
+    private static final java.util.Map<String,List<net.minecraft.core.BlockPos>> entrances = new java.util.HashMap<>();
+    static List<net.minecraft.core.BlockPos> entrances(AtlasRegion region) {
+        return AtlasAuthoring.confirmed() ? region.entranceMarks() : entrances.getOrDefault(region.id(), List.of());
+    }
+
+    private static final java.util.Map<String,java.util.SortedMap<Integer,AtlasRegion.LocalFloor>> localFloors = new java.util.HashMap<>();
+    static List<AtlasRegion.LocalFloor> localFloors(AtlasRegion region) {
+        if(AtlasAuthoring.confirmed() || !AtlasServerView.authoritative())return region.localFloors();
+        var floors=localFloors.get(region.id());
+        return floors==null?List.of():List.copyOf(floors.values());
+    }
+
+    private static final java.util.Map<String,String> models=new java.util.HashMap<>();
+    static String modelRevision(String region){return models.get(region);}
 
     private AtlasServerContent() {
     }
@@ -49,13 +63,13 @@ public final class AtlasServerContent {
             built.add(new AtlasRegion(
                     payload.id(),
                     payload.name(),
-                    java.util.Optional.ofNullable(ResourceLocation.tryParse(payload.dimension())).orElse(net.minecraft.world.level.Level.OVERWORLD.location()),
+                    java.util.Optional.ofNullable(ResourceLocation.tryParse(payload.dimension())).orElseGet(() -> net.minecraft.world.level.Level.OVERWORLD.location()),
                     payload.layer(),
                     new ArrayList<>(payload.outline()),
                     payload.lineRgb(),
                     payload.fillRgb(),
                     payload.fillAlpha(),
-                    payload.name(),
+                    payload.labelText(),
                     payload.labelX(),
                     payload.labelZ(),
                     payload.showOutlineWhenLocked(),
@@ -69,16 +83,16 @@ public final class AtlasServerContent {
                     payload.childLocksContent()));
         }
         AtlasContent content = AtlasContent.get();
-        if(AtlasAuthoring.allowed())content.removeServerRegions(new ArrayList<>(SERVER_REGION_IDS));
-        else content.discardRemoteView(new ArrayList<>(SERVER_REGION_IDS),java.util.List.of(),java.util.List.of());
-        SERVER_REGION_IDS.clear();
+        if(AtlasAuthoring.allowed())content.removeServerRegions(new ArrayList<>(SERVER_REGIONS.keySet()));
+        else content.discardRemoteView(new ArrayList<>(SERVER_REGIONS.keySet()),java.util.List.of(),java.util.List.of());
+        SERVER_REGIONS.clear();
         int added = 0;
         for (AtlasRegion region : built) {
             if(!AtlasAuthoring.allowed()){
-                content.acceptServerRegion(region);SERVER_REGION_IDS.add(region.id());added++;continue;
+                content.acceptServerRegion(region);SERVER_REGIONS.put(region.id(),region);added++;continue;
             }
             if (content.addServerRegion(region)) {
-                SERVER_REGION_IDS.add(region.id());   // 只记录"确实由服务端加进来的"，本地已有的不动
+                SERVER_REGIONS.put(region.id(),region);   // 只记录"确实由服务端加进来的"，本地已有的不动
                 added++;
             }
         }
@@ -88,8 +102,8 @@ public final class AtlasServerContent {
 
     /** 服务端来源的道路 key → 逐段可见性掩码（1=可见、0=不可见）。 */
     private static final java.util.Map<String, String> ROAD_MASKS = new java.util.LinkedHashMap<>();
-    private static final Set<String> SERVER_ROAD_KEYS = new LinkedHashSet<>();
-    private static final Set<String> SERVER_PLACE_KEYS = new LinkedHashSet<>();
+    private static final Map<String,AtlasRoad> SERVER_ROADS = new LinkedHashMap<>();
+    private static final Map<String,AtlasPlace> SERVER_PLACES = new LinkedHashMap<>();
 
     /** 服务端是否允许这条路的这一段（服务端给了掩码就以此为准）。 */
     public static boolean maskAllows(String roadKey, int segment) {
@@ -112,11 +126,15 @@ public final class AtlasServerContent {
         }
         AtlasContent content = AtlasContent.get();
         if (reset) {
-            if(!AtlasAuthoring.allowed())content.discardRemoteView(java.util.List.of(),new ArrayList<>(SERVER_ROAD_KEYS),new ArrayList<>(SERVER_PLACE_KEYS));
-            content.clearServerElements(new ArrayList<>(SERVER_ROAD_KEYS), new ArrayList<>(SERVER_PLACE_KEYS));
+            PlayerMarkers.clear();
+            entrances.clear();
+            models.clear();
+            localFloors.clear();
+            if(!AtlasAuthoring.allowed())content.discardRemoteView(java.util.List.of(),new ArrayList<>(SERVER_ROADS.keySet()),new ArrayList<>(SERVER_PLACES.keySet()));
+            content.clearServerElements(new ArrayList<>(SERVER_ROADS.keySet()), new ArrayList<>(SERVER_PLACES.keySet()));
             ROAD_MASKS.clear();
-            SERVER_ROAD_KEYS.clear();
-            SERVER_PLACE_KEYS.clear();
+            SERVER_ROADS.clear();
+            SERVER_PLACES.clear();
         }
         if (json == null || json.isEmpty()) {
             return;
@@ -136,7 +154,39 @@ public final class AtlasServerContent {
             }
             com.google.gson.JsonObject object = element.getAsJsonObject();
             String kind = net.minecraft.util.GsonHelper.getAsString(object, "kind", "");
-            if ("road".equals(kind)) {
+            if("questSource".equals(kind)&&AtlasAuthoring.confirmed()){
+                PlayerMarkers.resetCatalog();
+                PlayerMarkers.questStatus=object.get("status").getAsString();
+            }else if("questEntry".equals(kind)&&AtlasAuthoring.confirmed()){
+                int id=object.get("id").getAsInt();
+                PlayerMarkers.quests.put(id,object.get("title").getAsString());
+                if(object.has("incoming")){
+                    var ids=new java.util.ArrayList<Integer>();
+                    for(var parent:object.getAsJsonArray("incoming"))ids.add(parent.getAsInt());
+                    PlayerMarkers.incoming.put(id,java.util.List.copyOf(ids));
+                    for(int parent:ids)PlayerMarkers.nextQuest.put(parent,id);
+                }
+                if(object.has("recipient"))PlayerMarkers.recipients.put(id,object.get("recipient").getAsString());
+                if(object.has("instant")&&object.get("instant").getAsBoolean())PlayerMarkers.instant.add(id);
+                PlayerMarkers.catalogRevision++;
+            }else if ("entrance".equals(kind)) {
+                var xyz = object.getAsJsonArray("xyz");
+                entrances.computeIfAbsent(object.get("region").getAsString(), key -> new ArrayList<>())
+                        .add(new net.minecraft.core.BlockPos(xyz.get(0).getAsInt(),xyz.get(1).getAsInt(),xyz.get(2).getAsInt()));
+            } else if ("publishedModel".equals(kind)) {
+                String id=net.minecraft.util.GsonHelper.getAsString(object,"region","");
+                String revision=net.minecraft.util.GsonHelper.getAsString(object,"revision","");
+                if(!id.isEmpty()&&!revision.isEmpty())models.put(id,revision);
+            } else if ("localFloor".equals(kind)) {
+                try{
+                    String owner=object.get("region").getAsString();
+                    var floor=new AtlasRegion.LocalFloor(object.get("number").getAsInt(),object.get("name").getAsString(),
+                            object.get("minY").getAsInt(),object.get("maxY").getAsInt());
+                    localFloors.computeIfAbsent(owner,key->new java.util.TreeMap<>()).put(floor.number(),floor);
+                }catch(RuntimeException badFloor){
+                    LOGGER.warn("[BiyiAtlas] 无效的服务端楼层定义：{}",badFloor.toString());
+                }
+            } else if ("road".equals(kind)) {
                 AtlasRoad road = AtlasRoad.fromJson(object);
                 if (road == null) {
                     continue;
@@ -145,17 +195,28 @@ public final class AtlasServerContent {
                 if (!mask.isEmpty()) {
                     ROAD_MASKS.put(road.key(), mask);
                 }
-                SERVER_ROAD_KEYS.add(road.key());
+                SERVER_ROADS.put(road.key(),road);
                 if(!AtlasAuthoring.allowed()){content.acceptServerRoad(road);roads++;continue;}
                 if (content.addServerRoad(road)) {
                     roads++;
                 }
+            } else if ("npcRemove".equals(kind)) {
+                PlayerMarkers.remove(object.get("key").getAsString());
             } else if ("place".equals(kind)) {
                 AtlasPlace place = AtlasPlace.fromJson(object);
                 if (place == null) {
                     continue;
                 }
-                SERVER_PLACE_KEYS.add(place.key());
+                PlayerMarkers.permission(place,net.minecraft.util.GsonHelper.getAsBoolean(object,"markerTravel",false));
+                if(place.isNpc()){
+                    PlayerMarkers.put(place,object.has("npcNameColor")?object.get("npcNameColor").getAsInt():null,
+                            net.minecraft.util.GsonHelper.getAsString(object,"questStage",""),
+                            net.minecraft.util.GsonHelper.getAsString(object,"questTitle",""),
+                            net.minecraft.util.GsonHelper.getAsString(object,"questGroup",""),
+                            net.minecraft.util.GsonHelper.getAsInt(object,"npcRuntimeId",0));
+                    continue;
+                }
+                SERVER_PLACES.put(place.key(),place);
                 if(!AtlasAuthoring.allowed()){content.acceptServerPlace(place);places++;continue;}
                 if (content.addServerPlace(place)) {
                     places++;
@@ -166,18 +227,39 @@ public final class AtlasServerContent {
                 roads, ROAD_MASKS.size(), places);
     }
 
+    // Resource packs may reload long after login. Reattach only the current connection's
+    // filtered objects, leaving live NPCs, quest progress and road masks untouched.
+    static void restoreAfterReload() {
+        if (!AtlasAuthoring.known()) return;
+        AtlasContent content = AtlasContent.get();
+        if (AtlasAuthoring.confirmed()) {
+            SERVER_REGIONS.values().forEach(content::addServerRegion);
+            SERVER_ROADS.values().forEach(content::addServerRoad);
+            SERVER_PLACES.values().forEach(content::addServerPlace);
+        } else {
+            SERVER_REGIONS.values().forEach(content::acceptServerRegion);
+            SERVER_ROADS.values().forEach(content::acceptServerRoad);
+            SERVER_PLACES.values().forEach(content::acceptServerPlace);
+        }
+    }
+
     public static void clear() {
+        PlayerMarkers.resetCatalog();
+        PlayerMarkers.clear();
+        entrances.clear();
+        models.clear();
+        localFloors.clear();
         pendingRegions=null;pendingElements.clear();
-        AtlasContent.get().removeServerRegions(SERVER_REGION_IDS);
-        AtlasContent.get().clearServerElements(new ArrayList<>(SERVER_ROAD_KEYS),
-                new ArrayList<>(SERVER_PLACE_KEYS));
-        SERVER_REGION_IDS.clear();
-        SERVER_ROAD_KEYS.clear();
-        SERVER_PLACE_KEYS.clear();
+        AtlasContent.get().removeServerRegions(SERVER_REGIONS.keySet());
+        AtlasContent.get().clearServerElements(new ArrayList<>(SERVER_ROADS.keySet()),
+                new ArrayList<>(SERVER_PLACES.keySet()));
+        SERVER_REGIONS.clear();
+        SERVER_ROADS.clear();
+        SERVER_PLACES.clear();
         ROAD_MASKS.clear();
     }
 
     public static int size() {
-        return SERVER_REGION_IDS.size();
+        return SERVER_REGIONS.size();
     }
 }

@@ -9,7 +9,6 @@ public final class EditorAtlasScreen extends AtlasScreen {
     private final Object connection = Minecraft.getInstance().getConnection();
     private final Object level = Minecraft.getInstance().level;
     private ResourceLocation previewDimension;
-    private int previewLayer;
 
     EditorAtlasScreen() {
         super(true);
@@ -41,19 +40,17 @@ public final class EditorAtlasScreen extends AtlasScreen {
         return !canResume() || super.keyPressed(key, scan, modifiers);
     }
 
-    void openPreview(Screen returnTo, ResourceLocation dimension, int layer) {
+    void openPreview(Screen returnTo, ResourceLocation dimension) {
         previewDimension = dimension;
-        previewLayer = layer;
         openPreview(returnTo);
     }
 
     void openPreview(Screen returnTo) {
         if (previewDimension == null) previewDimension = Minecraft.getInstance().level.dimension().location();
-        Minecraft.getInstance().setScreen(new EditorPreviewScreen(this, returnTo, previewDimension, previewLayer));
+        Minecraft.getInstance().setScreen(new EditorPreviewScreen(this, returnTo, previewDimension));
     }
 
-    void rememberView(ResourceLocation dimension, int layer) {
+    void rememberView(ResourceLocation dimension) {
         previewDimension = dimension;
-        previewLayer = layer;
     }
 }

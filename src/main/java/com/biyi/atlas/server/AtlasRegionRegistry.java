@@ -44,13 +44,13 @@ public final class AtlasRegionRegistry {
                         boolean defaultUnlocked, boolean mapArea, boolean childLocksContent,
                         int lineRgb, int fillRgb, int fillAlpha, double labelX, double labelZ,
                         boolean showOutlineWhenLocked, java.util.List<double[]> outline, String image,
-                        String dimension,int layer) {
+                        String dimension,int layer,String labelText) {
         public Entry(String id,String name,String parent,String unlockType,String unlockId,
                      boolean defaultUnlocked,boolean mapArea,boolean childLocksContent,
                      int lineRgb,int fillRgb,int fillAlpha,double labelX,double labelZ,
                      boolean showOutlineWhenLocked,java.util.List<double[]> outline,String image){
             this(id,name,parent,unlockType,unlockId,defaultUnlocked,mapArea,childLocksContent,lineRgb,fillRgb,fillAlpha,
-                    labelX,labelZ,showOutlineWhenLocked,outline,image,"minecraft:overworld",0);
+                    labelX,labelZ,showOutlineWhenLocked,outline,image,"minecraft:overworld",0,name);
         }
     }
 
@@ -159,6 +159,7 @@ public final class AtlasRegionRegistry {
     }
 
     private static void readFromAuthored(Path file, Map<String, Entry> out) {
+        if (!Files.isRegularFile(file)) return;
         try {
             JsonObject root = GsonHelper.parse(Files.readString(file, StandardCharsets.UTF_8));
             if (root.has("Regions") && root.get("Regions").isJsonObject()) {
@@ -226,7 +227,8 @@ public final class AtlasRegionRegistry {
                     !object.has("showOutlineWhenLocked") || object.get("showOutlineWhenLocked").getAsBoolean(),
                     readOutline(object),
                     GsonHelper.getAsString(object, "image", ""),
-                    GsonHelper.getAsString(object,"dimension","minecraft:overworld"),GsonHelper.getAsInt(object,"layer",0)));
+                    GsonHelper.getAsString(object,"dimension","minecraft:overworld"),GsonHelper.getAsInt(object,"layer",0),
+                    GsonHelper.getAsString(object,"labelText",GsonHelper.getAsString(object,"name",id))));
         }
     }
 

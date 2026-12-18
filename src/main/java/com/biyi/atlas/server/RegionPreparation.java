@@ -38,8 +38,11 @@ public final class RegionPreparation {
         final TerrainSurvey projection = new TerrainSurvey();
         String baseRevision;
         boolean finalized;
-        int bytes, column, acknowledged;
+        int bytes, column, reliefCell, acknowledged;
         NativeSurfaceTile.Column[] columns=new NativeSurfaceTile.Column[256];
+        NativeSurfaceTile snapshot;
+        TerrainSurvey tileProjection;
+        ReliefBlocks.Sampler reliefSampler;
         CompletableFuture<byte[]> encoding;
         CompletableFuture<com.mojang.datafixers.util.Either<ChunkAccess,net.minecraft.server.level.ChunkHolder.ChunkLoadingFailure>> generation;
         CompletableFuture<ChunkAccess> stored;
@@ -54,6 +57,9 @@ public final class RegionPreparation {
     private static boolean authorized(ServerPlayer p){return p.isCreative() || p.hasPermissions(2);}
     private static boolean owner(ServerPlayer p){
         return job!=null && authorized(p) && job.level==p.serverLevel() && job.author.equals(p.getUUID());
+    }
+    public static boolean collecting(ServerPlayer p,String area){
+        return job!=null&&job.level.getServer()==p.server&&job.area.equals(area)&&job.state==State.RUNNING;
     }
     public static Progress progress(ServerPlayer p){return owner(p)?job.progress():null;}
     public static List<ChunkPos> ready(ServerPlayer p,UUID task){
@@ -130,6 +136,10 @@ public final class RegionPreparation {
         report(p);
     }
     public static void discard(ServerPlayer p,UUID task){if(owner(p)&&job.id.equals(task))job=null;}
+    @SubscribeEvent public static void start(net.minecraftforge.event.server.ServerStartedEvent event) {
+        StoredSurveyChunk.initialize();
+    }
+
     @SubscribeEvent public static void tick(TickEvent.ServerTickEvent event){
         if(event.phase!=TickEvent.Phase.END || job==null || job.level.getServer()!=event.getServer())return;
         var p=event.getServer().getPlayerList().getPlayer(job.author);
@@ -182,6 +192,7 @@ public final class RegionPreparation {
     }
     private static void finishTile(Job j){
         j.queue.remove();j.column=0;j.columns=new NativeSurfaceTile.Column[256];j.encoding=null;j.generation=null;j.stored=null;
+        j.reliefCell=0;j.snapshot=null;j.tileProjection=null;j.reliefSampler=null;
     }
     private static void advance(Job j,ChunkPos pos){
         if(j.encoding!=null){
@@ -208,18 +219,35 @@ public final class RegionPreparation {
             chunk=j.generation.join().left().orElse(null);
         }
         if(chunk==null){j.missing.add(pos);finishTile(j);return;}
+        var light=StoredSurveyChunk.light(chunk,j.level);
         long deadline=System.nanoTime()+2_000_000L;
         for(int n=0;n<64 && j.column<256;n++){
             int i=j.column++, x=pos.getMinBlockX()+(i&15), z=pos.getMinBlockZ()+(i>>4);
             if(MapPolygon.contains(j.outline,x+.5,z+.5))
-                j.columns[i]=NativeSurfaceTile.read(chunk,x,z,j.level.getMinBuildHeight(),j.level.getMaxBuildHeight()-1);
+                j.columns[i]=NativeSurfaceTile.read(chunk,x,z,j.level.getMinBuildHeight(),j.level.getMaxBuildHeight()-1,light);
             if(System.nanoTime()>=deadline)return;
         }
         if(j.column<256)return;
-        var snapshot=new NativeSurfaceTile(pos.x,pos.z,j.columns);
+        if (j.snapshot == null) {
+            j.snapshot = new NativeSurfaceTile(pos.x, pos.z, j.columns);
+            j.tileProjection = j.snapshot.terrain();
+            j.reliefSampler = new ReliefBlocks.Sampler(chunk,j.level.getSeaLevel());
+        }
+        while (j.reliefCell < 16) {
+            int cell = j.reliefCell++;
+            int x = cell & 3, z = cell >> 2;
+            int gx = pos.x * 4 + x, gz = pos.z * 4 + z;
+            if (j.tileProjection.has(gx, gz)) {
+                j.tileProjection.putRelief(gx, gz,
+                        j.reliefSampler.sample(chunk, gx, gz, j.snapshot));
+            }
+            if (System.nanoTime() >= deadline) return;
+        }
+        var snapshot = j.snapshot;
+        var projection = j.tileProjection;
         j.encoding=CompletableFuture.supplyAsync(()->{
             try(var out=new ByteArrayOutputStream()){
-                NbtIo.writeCompressed(snapshot.save(),out);return out.toByteArray();
+                NbtIo.writeCompressed(snapshot.save(projection),out);return out.toByteArray();
             }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
         });
     }

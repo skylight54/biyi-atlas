@@ -16,6 +16,8 @@ public final class PublishClient {
     private static UUID operation;
     private static byte[] sent, queued, accepted;
     private static AreaPublishReceipt last;
+    private static String pauseReason;
+    private static String pendingExport;
     private PublishClient() {}
 
     @net.minecraftforge.eventbus.api.SubscribeEvent
@@ -26,6 +28,7 @@ public final class PublishClient {
         operation = null;
         queued = sent = accepted = null;
         last = null;
+        pauseReason = pendingExport = null;
         AreaTerrainMessage.resetRevisions();
     }
     public static void install(String json, String revision) {
@@ -49,10 +52,57 @@ public final class PublishClient {
         AuthoringUploadMessage.sendAll(content, base, operation);
     }
     public static AreaPublishReceipt lastReceipt() { return last; }
+
+    /** Wait for the last queued project write. A rejected or interrupted write cancels the export. */
+    public static boolean exportProject(String name, boolean playable) {
+        var player = Minecraft.getInstance().player;
+        if (player == null || !AtlasAuthoring.confirmed()) return false;
+        if (base == null || pendingExport != null) {
+            String reason = pauseReason != null ? pauseReason : pendingExport != null ? "已有导出在等待同步" : "请等待工程同步完成";
+            player.displayClientMessage(Component.literal("[避役图志] " + reason), false);
+            return false;
+        }
+        submit(AtlasContent.get().exportAuthoredBytes());
+        pendingExport = "biyi_atlas project " + (playable ? "export_play " : "export ") + name;
+        if (operation != null) player.displayClientMessage(Component.literal("[避役图志] 同步成功后将自动导出"), false);
+        flushExport();
+        return true;
+    }
+    private static void flushExport() {
+        if (operation != null || pendingExport == null) return;
+        var command = pendingExport;
+        pendingExport = null;
+        var player = Minecraft.getInstance().player;
+        if (player != null && AtlasAuthoring.confirmed() && base != null) player.connection.sendCommand(command);
+    }
+    public static String status(String area) {
+        if (pauseReason != null) return pauseReason;
+        if (operation != null) return "正在同步工程…";
+        if (last == null || (area != null && !area.equals(last.areaId()) && !"project".equals(last.areaId()))) return "";
+        return label(last);
+    }
+    public static String terrainStatus(String area) {
+        if (pauseReason != null) return pauseReason;
+        if (AreaTerrainMessage.publishing(area)) return "等待服务端确认…";
+        if (last == null || !area.equals(last.areaId())) return "";
+        return last.reason().isBlank() ? label(last) : last.reason();
+    }
+    public static boolean paused() { return pauseReason != null; }
+    private static String label(AreaPublishReceipt r) {
+        boolean project = "project".equals(r.areaId());
+        return switch (r.outcome()) {
+            case PUBLISHED -> project ? "工程已同步" : "地图已发布";
+            case CONFLICT -> project ? "工程版本冲突" : "底图版本冲突";
+            case FAILED -> project ? "工程同步失败" : "底图发布失败";
+        };
+    }
     public static void receive(AreaPublishReceipt receipt) {
-        if (!receipt.operationId().equals(String.valueOf(operation))) {
+        String message = label(receipt);
+        if (!receipt.reason().isBlank()) message += " · " + receipt.reason();
+        if (operation == null || !"project".equals(receipt.areaId()) || !receipt.operationId().equals(operation.toString())) {
             if (!AreaTerrainMessage.acknowledge(receipt)) return;
         } else {
+            UUID completed = operation;
             operation = null;
             if (receipt.outcome() == AreaPublishReceipt.Outcome.PUBLISHED) {
                 base = receipt.currentRevision();
@@ -60,14 +110,23 @@ public final class PublishClient {
                 byte[] pending = queued;
                 queued = null;
                 if (pending != null) submit(pending);
+                flushExport();
             } else {
-                queued = null;
-                base = null;
+                base = pendingExport = null;
+                pauseReason = label(receipt) + " · 同步暂停，请重进世界";
+                try {
+                    var path = AtlasContent.get().saveConflict(completed, queued != null ? queued : sent);
+                    message += "。本次提交草稿已另存到 " + path;
+                } catch (java.io.IOException | RuntimeException failure) {
+                    pauseReason = "同步和草稿备份失败，请勿退出";
+                    message += "。草稿备份失败，请先保留本地编辑文件";
+                    com.mojang.logging.LogUtils.getLogger().warn("Cannot preserve rejected atlas draft", failure);
+                }
+                queued = sent = null;
             }
         }
         last = receipt;
         var player = Minecraft.getInstance().player;
-        if (player != null) player.displayClientMessage(Component.literal("[避役图志] " + receipt.areaId()
-                + " " + receipt.outcome() + " " + receipt.currentRevision() + " " + receipt.reason()), false);
+        if (player != null) player.displayClientMessage(Component.literal("[避役图志] " + message), false);
     }
 }

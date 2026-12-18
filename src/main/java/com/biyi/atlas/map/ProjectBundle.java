@@ -13,22 +13,52 @@ public final class ProjectBundle {
     public static void main(String[] args)throws Exception{System.out.println(export(Path.of(args[0]),Path.of(args[1]),Path.of(args[2])));}
 
     public static Path export(Path world,Path game,Path output)throws Exception{
+        return export(world,game,output,false,false);
+    }
+    public static Path exportForPlayers(Path world,Path game,Path output)throws Exception{
+        return export(world,game,output,true,false);
+    }
+    public static Path export(Path world,Path game,Path output,boolean playerBundle,boolean dedicated)throws Exception{
         String key="sp_"+world.toAbsolutePath().normalize().getFileName();
         Map<String,byte[]> files=new TreeMap<>();
         Path content=world.resolve("data/biyi_atlas_content.json");
-        if(!Files.isRegularFile(content))content=game.resolve("biyi_atlas/authored/"+key+"/content.json");
+        if(!dedicated&&!Files.isRegularFile(content))content=game.resolve("biyi_atlas/authored/"+key+"/content.json");
         var json=JsonParser.parseString(Files.readString(content)).getAsJsonObject();json.remove(ProjectRevision.META);json.addProperty("ProjectSnapshot",true);
         files.put("content.json",json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         Path history=game.resolve("biyi_atlas/authored/"+key+"/content.json.history.json");
-        if(Files.isRegularFile(history) && Files.isRegularFile(history.resolveSibling("content.json"))){
+        if(!dedicated && !playerBundle && Files.isRegularFile(history) && Files.isRegularFile(history.resolveSibling("content.json"))){
             if(Files.size(history)+Files.size(history.resolveSibling("content.json"))>MAX)throw new IOException("编辑历史过大");
             files.put("history.json",Files.readAllBytes(history));
             files.put("history-base.json",Files.readAllBytes(history.resolveSibling("content.json")));
         }
-        collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"));
-        collect(files,"authoring/",game.resolve("biyi_atlas/authoring/"+key));
-        collect(files,"local/",game.resolve("biyi_atlas/data/"+key));
+        collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"),
+                relative->!playerBundle || !relative.getFileName().toString().endsWith(".draft"));
+        if(!dedicated)collect(files,"authoring/",game.resolve("biyi_atlas/authoring/"+key));
+        var local=game.resolve("biyi_atlas/data/"+key);
+        // Match RegionModelServer.source. Store a single published copy under the existing
+        // portable path so import and project models also work with earlier archive readers.
+        String released="local/"+ReleasedRegionModel.PUBLISHED+"/";
+        var knownModels=new HashSet<String>();
+        if(json.has("Regions"))for(var entry:json.getAsJsonObject("Regions").getAsJsonArray("list")){
+            var region=entry.getAsJsonObject();
+            String dimension=region.has("dimension")?region.get("dimension").getAsString():"minecraft:overworld";
+            knownModels.add(ReleasedRegionModel.fileName(dimension,region.get("id").getAsString()));
+        }
+        collect(files,released,world.resolve("data/biyi_atlas_models"),relative->
+                relative.getNameCount()==1 && knownModels.contains(relative.toString()) &&
+                        (dedicated || !Files.isRegularFile(local.resolve(ReleasedRegionModel.PUBLISHED).resolve(relative))));
+        if(!dedicated)collect(files,"local/",local,relative->{
+            var directory=relative.getName(0).toString();
+            if(directory.equalsIgnoreCase("players"))return false;
+            if(!playerBundle)return true;
+            if(directory.equalsIgnoreCase("model-workspace")||directory.equalsIgnoreCase("ink-drafts"))return false;
+            // An explicitly published copy supersedes the earlier implicit publication in player packages.
+            return !directory.equalsIgnoreCase(ReleasedRegionModel.LEGACY) ||
+                    (!files.containsKey(released+relative.getFileName()) &&
+                     !Files.isRegularFile(local.resolve(ReleasedRegionModel.PUBLISHED).resolve(relative.getFileName())));
+        });
         var manifest=new JsonObject();manifest.addProperty("format",files.containsKey("history.json") ? 2 : 1);manifest.addProperty("scope","atlas-only; excludes world blocks, player unlocks and external mods/resource packs");
+        manifest.addProperty("purpose",playerBundle?"player":"author");
         var warnings=new JsonArray();
         if(json.has("Regions"))for(var element:json.getAsJsonObject("Regions").getAsJsonArray("list")){
             var area=element.getAsJsonObject();if(!area.has("mapArea")||!area.get("mapArea").getAsBoolean())continue;
@@ -41,21 +71,30 @@ public final class ProjectBundle {
         manifest.add("warnings",warnings);
         var hashes=new JsonObject();long size=0;
         for(var e:files.entrySet()){size+=e.getValue().length;if(size>MAX)throw new IOException("地图工程超过256MiB，请拆分");hashes.addProperty(e.getKey(),hash(e.getValue()));}
-        manifest.add("sha256",hashes);files.put("manifest.json",manifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        manifest.add("sha256",hashes);
+        byte[] metadata=manifest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if(size+metadata.length>MAX || files.size()>20000)throw new IOException("地图工程含清单超过导入上限，请拆分");
+        files.put("manifest.json",metadata);
         Files.createDirectories(output.toAbsolutePath().getParent());Path tmp=output.resolveSibling(output.getFileName()+".tmp");
         try(var zip=new ZipOutputStream(Files.newOutputStream(tmp))){for(var e:files.entrySet()){zip.putNextEntry(new ZipEntry(e.getKey()));zip.write(e.getValue());zip.closeEntry();}}
         Files.move(tmp,output,StandardCopyOption.REPLACE_EXISTING);return output;
     }
     private static void collect(Map<String,byte[]> files,String prefix,Path root)throws Exception{
+        collect(files,prefix,root,path->true);
+    }
+    private static void collect(Map<String,byte[]> files,String prefix,Path root,
+                                java.util.function.Predicate<Path> include)throws Exception{
         if(!Files.isDirectory(root))return;
         long size=files.values().stream().mapToLong(b->b.length).sum();
         try(var walk=Files.walk(root)){for(var f:walk.filter(Files::isRegularFile).toList()){
-            if (prefix.equals("local/") && root.relativize(f).getName(0).toString().equalsIgnoreCase("players")) continue;
+            Path relative=root.relativize(f);
+            if(!include.test(relative))continue;
+            String name=relative.toString().replace('\\','/');
+            if(name.endsWith(".tmp"))continue;
             if(Files.isSymbolicLink(f)||Files.size(f)>MAX)throw new IOException("资源不支持或过大："+f);
             size+=Files.size(f);if(size>MAX)throw new IOException("工程超过256MiB");
             if(files.size()>20000)throw new IOException("工程文件过多");
-            String name=root.relativize(f).toString().replace('\\','/');
-            if(name.endsWith(".tmp"))continue;files.put(prefix+name,Files.readAllBytes(f));
+            files.put(prefix+name,Files.readAllBytes(f));
         }}
     }
     public static Map<String,byte[]> inspect(Path archive)throws Exception{
@@ -104,7 +143,8 @@ public final class ProjectBundle {
         Map<Path,Path> saved=new LinkedHashMap<>(),roots=new LinkedHashMap<>();List<Path> done=new ArrayList<>();
         try{
             Path localData=game.resolve("biyi_atlas/data/"+key);
-            var replaced=new ArrayList<>(List.of(world.resolve("data/biyi_atlas_terrain"),game.resolve("biyi_atlas/authoring/"+key)));
+            var replaced=new ArrayList<>(List.of(world.resolve("data/biyi_atlas_terrain"),
+                    world.resolve("data/biyi_atlas_models"),game.resolve("biyi_atlas/authoring/"+key)));
             if (Files.isSymbolicLink(localData)) throw new IOException("目标目录不允许符号链接");
             if (Files.isDirectory(localData)) try (var children=Files.list(localData)) {
                 children.filter(child -> !child.getFileName().toString().equalsIgnoreCase("players")).forEach(replaced::add);

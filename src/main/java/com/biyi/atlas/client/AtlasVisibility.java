@@ -77,7 +77,7 @@ public final class AtlasVisibility {
         // 只靠"区域 id 是否可见"会漏判（父解锁、子未解锁时子区域里的图标就露出来了）。
         // 客户端没有区域定义时循环为空 → 返回 false，不会误隐藏。
         for (AtlasRegion region : AtlasContent.get().regionsAt(dimension, layer)) {
-            if (AtlasUnlocks.isVisible(region.id())) {
+            if (regionVisible(region.id())) {
                 continue;
             }
             if (!region.contains(worldX, worldZ)) {

@@ -35,6 +35,8 @@ public final class AtlasAuthoring {
         AtlasContent.setInstanceWriteProtected(!canAuthor);
         AtlasServerContent.flushPending();
         if (!canAuthor) {
+            PlayerMarkers.resetCatalog();
+            EditorSurfaceReference.INSTANCE.close();
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft != null && minecraft.screen instanceof AtlasScreen screen && screen.isAuthorMode()) {
                 AtlasScreen.open();

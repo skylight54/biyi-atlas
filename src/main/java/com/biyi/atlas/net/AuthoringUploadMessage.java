@@ -114,6 +114,7 @@ public class AuthoringUploadMessage {
         }
         boolean allowed = player.isCreative() || player.hasPermissions(2);
         if (!allowed) {
+            TRANSFERS.remove(player.getUUID());
             if (message.index == 0) receipt(player, new com.biyi.atlas.map.AreaPublishReceipt(message.transferId.toString(),
                     "project", com.biyi.atlas.map.AreaPublishReceipt.Outcome.FAILED, message.base, "当前连接无编辑权限"));
             player.displayClientMessage(net.minecraft.network.chat.Component.literal(
@@ -182,6 +183,12 @@ public class AuthoringUploadMessage {
     static void receipt(ServerPlayer player, com.biyi.atlas.map.AreaPublishReceipt receipt) {
         AtlasNetwork.CHANNEL.send(net.minecraftforge.network.PacketDistributor.PLAYER.with(() -> player),
                 new PublishReceiptMessage(receipt));
+    }
+
+    /** Permission changes must discard author drafts without losing the player's active area. */
+    public static void cancelUploads(UUID playerId) {
+        TRANSFERS.remove(playerId);
+        AreaTerrainMessage.cancelUploads(playerId);
     }
 
     /** 玩家断开时清掉未完成的传输。 */

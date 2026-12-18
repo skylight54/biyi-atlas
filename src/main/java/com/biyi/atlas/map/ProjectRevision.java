@@ -39,8 +39,11 @@ public final class ProjectRevision {
         String fingerprint = digest(raw);
         if (ledger.has(id)) {
             var entry = ledger.getAsJsonObject(id);
-            if (entry.get("base").getAsString().equals(base) && entry.get("digest").getAsString().equals(fingerprint))
-                return result(id, AreaPublishReceipt.Outcome.PUBLISHED, entry.get("revision").getAsString(), "", false);
+            if (entry.get("base").getAsString().equals(base) && entry.get("digest").getAsString().equals(fingerprint)) {
+                if (!head.equals(entry.get("revision").getAsString()))
+                    return result(id, AreaPublishReceipt.Outcome.CONFLICT, head, "该次提交后工程已更新，请重新进入后编辑", false);
+                return result(id, AreaPublishReceipt.Outcome.PUBLISHED, head, "", false);
+            }
             return result(id, AreaPublishReceipt.Outcome.CONFLICT, head, "操作编号已用于其他内容", false);
         }
         if (!head.equals(base)) return result(id, AreaPublishReceipt.Outcome.CONFLICT, head, "工程已更新，请重新进入后编辑", false);

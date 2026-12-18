@@ -39,6 +39,14 @@ public final class AtlasUnlockManager {
         boolean allowed = player.isCreative() || player.hasPermissions(2);
         if (ROLES.containsKey(player.getUUID()) && ROLES.get(player.getUUID()) != allowed)
             sync(player, unlocked(player));
+        if(player.tickCount%20==0)NpcAudience.tick(player);
+    }
+
+    @SubscribeEvent
+    public static void rememberVisibility(net.minecraftforge.event.entity.EntityLeaveLevelEvent event){
+        if(event.getLevel() instanceof net.minecraft.server.level.ServerLevel level
+                && event.getEntity() instanceof net.minecraft.world.entity.LivingEntity entity
+                && level.getServer().isSameThread())CnpcVisibility.leaving(level,entity);
     }
 
     private AtlasUnlockManager() {
@@ -96,6 +104,8 @@ public final class AtlasUnlockManager {
     /** 开服前也读一次（命令可能早于 ServerStarted 被调用）。 */
     @SubscribeEvent
     public static void onServerAboutToStart(net.minecraftforge.event.server.ServerAboutToStartEvent event) {
+        ROLES.clear();
+        NpcAudience.clear();
         AtlasRegionRegistry.reload(event.getServer());
     }
 
@@ -104,6 +114,7 @@ public final class AtlasUnlockManager {
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             ROLES.remove(player.getUUID());
+            NpcAudience.forget(player);
             com.biyi.atlas.net.AuthoringUploadMessage.forget(player.getUUID());
         }
     }
@@ -118,10 +129,18 @@ public final class AtlasUnlockManager {
 
     @SubscribeEvent
     public static void onClone(PlayerEvent.Clone event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            // 死亡/换维度后重推一次，避免客户端缓存与账本脱节
-            sync(player, unlocked(player));
+        if (event.getEntity() instanceof ServerPlayer player && event.getOriginal() instanceof ServerPlayer original) {
+            // Forge fires Clone inside restoreFrom, before the replacement has a connection.
+            var old = original.getPersistentData();
+            if (old.contains(TAG_ROOT, net.minecraft.nbt.Tag.TAG_COMPOUND))
+                player.getPersistentData().put(TAG_ROOT, old.getCompound(TAG_ROOT).copy());
+            NpcAudience.forget(original);
         }
+    }
+
+    @SubscribeEvent
+    public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) sync(player, unlocked(player));
     }
 
     private static void write(ServerPlayer player, Set<String> ids) {
@@ -142,7 +161,9 @@ public final class AtlasUnlockManager {
         boolean allowed = player.isCreative() || player.hasPermissions(2);
         Boolean previous = ROLES.put(player.getUUID(), allowed);
         if (previous == null || previous != allowed) {
+            if (!allowed && previous != null) com.biyi.atlas.net.AuthoringUploadMessage.cancelUploads(player.getUUID());
             AtlasNetwork.sendAuthoringStatus(player, allowed);
+            if(allowed)CnpcQuests.sendCatalog(player);
             if (allowed) com.biyi.atlas.net.AreaTerrainMessage.projectSnapshot(player, AtlasServerStore.readText(player.server));
         }
         AtlasNetwork.CHANNEL.send(net.minecraftforge.network.PacketDistributor.PLAYER.with(()->player),new com.biyi.atlas.net.UnlockRegionMessage(ids,announced));

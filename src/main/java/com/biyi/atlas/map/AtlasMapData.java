@@ -144,14 +144,15 @@ public class AtlasMapData {
     }
 
     public AtlasWaypoint addWaypoint(String name, double x, double z) {
-        AtlasWaypoint waypoint = AtlasWaypoint.of(name, x, z);
-        waypoints.add(waypoint);
-        return waypoint;
+        return addWaypoint(AtlasWaypoint.of(name, x, z));
     }
 
     public AtlasWaypoint addWaypoint(String name, String type, double x, double z, String description) {
-        AtlasWaypoint waypoint = new AtlasWaypoint(name, type, 0, x, z,
-                WaypointType.byId(type).icon(), description);
+        return addWaypoint(new AtlasWaypoint(name, type, 0, x, z,
+                WaypointType.byId(type).icon(), description));
+    }
+
+    public AtlasWaypoint addWaypoint(AtlasWaypoint waypoint) {
         waypoints.add(waypoint);
         return waypoint;
     }
@@ -171,6 +172,7 @@ public class AtlasMapData {
         }
         for (AtlasWaypoint candidate : waypoints) {
             if (candidate.name().equals(waypoint.name())
+                    && candidate.layer()==waypoint.layer() && java.util.Objects.equals(candidate.mapY(),waypoint.mapY())
                     && Math.abs(candidate.x() - waypoint.x()) < 0.001D
                     && Math.abs(candidate.z() - waypoint.z()) < 0.001D) {
                 return candidate;

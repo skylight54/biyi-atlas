@@ -55,6 +55,30 @@ public final class AtlasContent {
     /** 游戏内编辑出来的内容，会被写回磁盘。 */
     private final Map<String, AtlasRegion> authoredRegions = new LinkedHashMap<>();
     private final Map<String, AtlasPlace> authoredPlaces = new LinkedHashMap<>();
+    private List<MarkerTags.Rule> markerTags=List.of();
+    public List<MarkerTags.Rule> markerTags(){return markerTags;}
+
+    /** Rename/delete all references and save the catalog as a single undoable edit. */
+    public void editMarkerTag(int index,MarkerTags.Rule next,boolean promote){
+        var rules=new ArrayList<>(markerTags);
+        var old=index<0?null:rules.get(index);
+        if(next!=null)for(int i=0;i<rules.size();i++)
+            if(index!=i&&MarkerTags.key(rules.get(i).name()).equals(MarkerTags.key(next.name())))
+                throw new IllegalArgumentException("已存在同名标签");
+        if(old!=null)rules.remove(index);
+        if(next!=null)rules.add(promote?0:index<0?rules.size():index,next);
+        if(old!=null&&(next==null||!old.name().equals(next.name()))){
+            for(var place:new ArrayList<>(places.values())){
+                if(place.tags().isBlank()||MarkerTags.split(place.tags()).stream()
+                        .noneMatch(t->MarkerTags.key(t).equals(MarkerTags.key(old.name()))))continue;
+                String text=MarkerTags.replace(place.tags(),old.name(),next==null?"":next.name());
+                var updated=place.identified(place.markerId(),text,place.blockY());
+                places.put(updated.key(),updated);authoredPlaces.put(updated.key(),updated);
+            }
+        }
+        markerTags=List.copyOf(rules);
+        markDirty();saveAuthored();
+    }
     private final List<AtlasRoad> authoredRoads = new ArrayList<>();
     private final List<AtlasMapImage> authoredMaps = new ArrayList<>();
 
@@ -108,6 +132,14 @@ public final class AtlasContent {
 
     public List<AtlasRegion> regions() {
         return new ArrayList<>(regions.values());
+    }
+
+    /** Regions are immutable. Compare the ordered references without rebuilding the tree every frame. */
+    public boolean matchesRegions(List<AtlasRegion> snapshot) {
+        if (snapshot.size() != regions.size()) return false;
+        int index = 0;
+        for (var region : regions.values()) if (snapshot.get(index++) != region) return false;
+        return true;
     }
 
     /** 全部地点（跨维度/层，校验器与统计用）。 */
@@ -446,6 +478,7 @@ public final class AtlasContent {
     }
 
     public void addPlace(AtlasPlace place) {
+        if(!place.tags().isBlank())markerTags=MarkerTags.complete(markerTags,List.of(place));
         removedPlaces.remove(place.key());
         places.put(place.key(), place);
         authoredPlaces.put(place.key(), place);
@@ -810,6 +843,13 @@ public final class AtlasContent {
         return root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    /** Keep rejected edits outside content.json, undo history and exported projects. */
+    public Path saveConflict(java.util.UUID operation, byte[] snapshot) throws java.io.IOException {
+        Path target = authoredFile(worldKey).resolveSibling("conflicts").resolve(operation + ".json");
+        AtomicIo.writeAtomic(target, snapshot);
+        return target;
+    }
+
     public void installProjectJson(String json){
         JsonObject root=com.google.gson.JsonParser.parseString(json).getAsJsonObject();
         root.addProperty("ProjectSnapshot",true);
@@ -853,15 +893,15 @@ public final class AtlasContent {
             return false;
         }
         regions.put(region.id(), region);
-        markDirty();
+        contentRevision++;
         return true;
     }
-    public void acceptServerRegion(AtlasRegion region){regions.put(region.id(),region);markDirty();}
+    public void acceptServerRegion(AtlasRegion region){regions.put(region.id(),region);contentRevision++;}
     public void discardRemoteView(java.util.Collection<String> regionIds,java.util.Collection<String> roadIds,java.util.Collection<String> placeIds){
-        regionIds.forEach(regions::remove);roads.removeIf(r->roadIds.contains(r.key()));placeIds.forEach(places::remove);markDirty();
+        regionIds.forEach(regions::remove);roads.removeIf(r->roadIds.contains(r.key()));placeIds.forEach(places::remove);contentRevision++;
     }
-    public void acceptServerRoad(AtlasRoad road){roads.removeIf(r->r.key().equals(road.key()));roads.add(road);markDirty();}
-    public void acceptServerPlace(AtlasPlace place){places.put(place.key(),place);markDirty();}
+    public void acceptServerRoad(AtlasRoad road){roads.removeIf(r->r.key().equals(road.key()));roads.add(road);contentRevision++;}
+    public void acceptServerPlace(AtlasPlace place){places.put(place.key(),place);contentRevision++;}
 
     /**
      * 加入一条**服务端下发**的道路（只进内存视图）。
@@ -872,7 +912,7 @@ public final class AtlasContent {
             return false;
         }
         roads.add(road);
-        markDirty();
+        contentRevision++;
         return true;
     }
 
@@ -882,7 +922,7 @@ public final class AtlasContent {
             return false;
         }
         places.put(place.key(), place);
-        markDirty();
+        contentRevision++;
         return true;
     }
 
@@ -906,7 +946,7 @@ public final class AtlasContent {
                 places.remove(key);
             }
         }
-        markDirty();
+        contentRevision++;
     }
 
     /** 移除服务端来源的区域（断线/换服时调用）。 */
@@ -917,7 +957,7 @@ public final class AtlasContent {
             }
             regions.remove(id);
         }
-        markDirty();
+        contentRevision++;
     }
 
     /** 批量设置"锁定即隐藏内容"（分层锁）。返回改动的区域数。 */
@@ -1015,6 +1055,22 @@ public final class AtlasContent {
     public void reload(ResourceManager resourceManager, String worldKey) {
         this.lastResourceManager = resourceManager;
         this.worldKey = worldKey;
+        resetDocument();
+        readInto(resourceManager, BUILTIN_REGIONS, BUILTIN_PLACES, BUILTIN_ROADS, BUILTIN_MAPS);
+        readConfigInto();
+        if (!"unknown".equals(worldKey)) readAuthoredInto(authoredFile(worldKey));
+        applyTombstones();
+        markerTags=MarkerTags.complete(markerTags,places.values());
+        dedupeRoads();
+        LOGGER.info("[BiyiAtlas] content loaded: {} region(s), {} place(s), {} road(s), {} map image(s) "
+                        + "(authored: {}/{}/{}/{})",
+                regions.size(), places.size(), roads.size(), maps.size(),
+                authoredRegions.size(), authoredPlaces.size(), authoredRoads.size(), authoredMaps.size());
+    }
+
+    // Always reset before loading, including worlds that have no author file.
+    // Connection permissions and the save listener have a separate lifecycle.
+    void resetDocument() {
         regions.clear();
         places.clear();
         roads.clear();
@@ -1024,15 +1080,23 @@ public final class AtlasContent {
         authoredRoads.clear();
         authoredMaps.clear();
 
-        readInto(resourceManager, BUILTIN_REGIONS, BUILTIN_PLACES, BUILTIN_ROADS, BUILTIN_MAPS);
-        readConfigInto();
-        readAuthoredInto();
-        applyTombstones();
-        dedupeRoads();
-        LOGGER.info("[BiyiAtlas] content loaded: {} region(s), {} place(s), {} road(s), {} map image(s) "
-                        + "(authored: {}/{}/{}/{})",
-                regions.size(), places.size(), roads.size(), maps.size(),
-                authoredRegions.size(), authoredPlaces.size(), authoredRoads.size(), authoredMaps.size());
+        markerTags=List.of();
+        removedRegions.clear();
+        removedPlaces.clear();
+        removedRoads.clear();
+        removedMaps.clear();
+        imageTransforms.clear();
+        projectSnapshot = false;
+        loadedDataVersion = loadedRegionsSchema = loadedRoadsSchema = 0;
+        fileRegionsSchemaAtLoad = -1;
+        readOnly = dirty = transactionDirty = false;
+        snapshot = null;
+        transactionDepth = 0;
+        contentRevision++;
+    }
+
+    boolean hasPendingEdits() {
+        return dirty;
     }
 
     /** 应用墓碑：压掉内置/config 里那些"作者已删除"的条目（修 D-02 删了又复活）。 */
@@ -1105,7 +1169,7 @@ public final class AtlasContent {
                             List<AtlasRoad> authoredRoads, List<AtlasMapImage> authoredMaps,
                             java.util.Set<String> removedRegions, java.util.Set<String> removedPlaces,
                             java.util.Set<String> removedRoads, java.util.Set<String> removedMaps,
-                            boolean dirty) {
+                            List<MarkerTags.Rule> markerTags,boolean dirty) {
     }
 
     /** 保存成功的回调（客户端用它通知服务端刷新区域注册表）。 */
@@ -1133,7 +1197,7 @@ public final class AtlasContent {
                     new ArrayList<>(authoredRoads), new ArrayList<>(authoredMaps),
                     new java.util.LinkedHashSet<>(removedRegions), new java.util.LinkedHashSet<>(removedPlaces),
                     new java.util.LinkedHashSet<>(removedRoads), new java.util.LinkedHashSet<>(removedMaps),
-                    dirty);
+                    markerTags,dirty);
         }
     }
 
@@ -1179,6 +1243,7 @@ public final class AtlasContent {
         removedRoads.addAll(snapshot.removedRoads());
         removedMaps.clear();
         removedMaps.addAll(snapshot.removedMaps());
+        markerTags=snapshot.markerTags();
         dirty = snapshot.dirty();
         transactionDepth = 0;
         transactionDirty = false;
@@ -1206,11 +1271,9 @@ public final class AtlasContent {
 
     /** 真正落盘（事务外调用）。 */
     private void saveAuthoredNow() {
-        if (readOnly || writeProtected) {
-            LOGGER.warn("[BiyiAtlas] 存档只读保护中（版本更高或迁移中断），本次不写盘");
-            return;
-        }
-        if (!dirty) {
+        if (!hasPendingEdits() || writeProtected || "unknown".equals(worldKey)) return;
+        if (readOnly) {
+            LOGGER.warn("[BiyiAtlas] 作者文件只读，请检查加载日志，本次不写盘");
             return;
         }
         Path file = authoredFile(worldKey);
@@ -1287,6 +1350,7 @@ public final class AtlasContent {
             placeArray.add(place.toJson());
         }
         root.add("Places", section(BiyiSchema.REGIONS_SCHEMA, placeArray));
+        if(!markerTags.isEmpty())root.add("MarkerTags",MarkerTags.json(markerTags));
         JsonArray roadArray = new JsonArray();
         for (AtlasRoad road : roadList) {
             roadArray.add(road.toJson());
@@ -1379,12 +1443,13 @@ public final class AtlasContent {
         }
     }
 
-    private void readAuthoredInto() {
-        Path file = authoredFile(worldKey);        if (!Files.isRegularFile(file)) {
+    void readAuthoredInto(Path file) {
+        if (Files.notExists(file)) {
             return;
         }
         try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             JsonObject root = GsonHelper.parse(reader);
+            markerTags=MarkerTags.read(root);
             projectSnapshot=root.has("ProjectSnapshot")&&root.get("ProjectSnapshot").getAsBoolean();
             if(root.has("ProjectSnapshot")&&root.get("ProjectSnapshot").getAsBoolean()){
                 regions.clear();places.clear();roads.clear();maps.clear();
@@ -1409,13 +1474,7 @@ public final class AtlasContent {
                 LOGGER.info("[BiyiAtlas] 旧版存档（file={}, regions={}, roads={}），下次保存时升级并备份",
                         loadedDataVersion, loadedRegionsSchema, loadedRoadsSchema);
             }
-            // 墓碑（删除名单）
-            removedRegions.clear();
-            removedPlaces.clear();
-            removedRoads.clear();
-            removedMaps.clear();
             // 映像图变换（regionId → [scale, offsetX, offsetZ]）
-            imageTransforms.clear();
             if (root.has("ImageTransforms") && root.get("ImageTransforms").isJsonObject()) {
                 JsonObject transforms = root.getAsJsonObject("ImageTransforms");
                 for (String key : transforms.keySet()) {
@@ -1470,7 +1529,8 @@ public final class AtlasContent {
                         migratedCount);
             }
         } catch (Exception e) {
-            LOGGER.warn("[BiyiAtlas] cannot read authored {}: {}", file, e.toString());
+            readOnly = true;
+            LOGGER.warn("[BiyiAtlas] cannot read authored {}, write disabled: {}", file, e.toString());
         }
     }
 

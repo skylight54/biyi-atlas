@@ -11,6 +11,8 @@ import threading
 import shutil
 
 TOOLS = [
+    {"name":"mark_surveyed_tree","description":"Create one named POI at the last surveyed timber column in the active author subregion after confirming it represents a giant tree with spiral stairs and attached platforms. Does not define an entrance or a route.","inputSchema":{"type":"object","properties":{"region":{"type":"string"},"revision":{"type":"string"},"name":{"type":"string","maxLength":48}},"required":["region","revision","name"],"additionalProperties":False}},
+    {"name":"survey_structure","description":"Inspect saved blocks in a child region of the active singleplayer author map. Returns material counts by height, upright stair facings and a candidate timber column. Read-only; counts do not establish a walkable route.","inputSchema":{"type":"object","properties":{"region":{"type":"string"},"revision":{"type":"string"}},"required":["region","revision"],"additionalProperties":False}},
     {"name":"show_map","description":"For an authorized author, switch map to author/player preview and select a panel to inspect via a following capture. Does not change map data.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["author","player"]},"panel":{"type":"string","enum":["none","details","mcp","regions","view"]}},"required":["mode","panel"],"additionalProperties":False}},
     {"name":"prepare_area","description":"One-click server loading/surveying and automatic publish of a whole existing map area; can load/generate chunks. Monitor capture preparation/complete.","inputSchema":{"type":"object","properties":{"area":{"type":"string"},"revision":{"type":"string"}},"required":["area","revision"],"additionalProperties":False}},
     {"name":"export_art_bundle","description":"Export a fully prepared active area's real terrain PNG and world metadata for AI beautification. Requires complete=true. Original coordinate registration must be preserved.","inputSchema":{"type":"object","properties":{"area":{"type":"string"},"revision":{"type":"string"}},"required":["area","revision"],"additionalProperties":False}},
@@ -32,7 +34,7 @@ def call(root, name, args):
         if data.get("id") != args["request_id"]:
             return {"content": [{"type": "text", "text": "pending: response belongs to a different request"}]}
         blocks = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
-        if data.get("ok"):
+        if data.get("ok") and "structureSurvey" not in data:
             blocks.append({"type": "text", "text": (root / "map.json").read_text(encoding="utf-8")})
             if data.get("screenshot"):
                 image = (root / "map.png").read_bytes()
@@ -42,7 +44,7 @@ def call(root, name, args):
                 blocks.append({"type":"text","text":(root/"art-export/manifest.json").read_text(encoding="utf-8")})
                 blocks.append({"type":"image","mimeType":"image/png","data":base64.b64encode((root/"art-export/base.png").read_bytes()).decode("ascii")})
         return {"content": blocks, "isError": not data.get("ok", False)}
-    if name not in ("capture_map", "style_road", "publish_area", "prepare_area", "export_art_bundle", "import_presentation", "show_map"):
+    if name not in ("mark_surveyed_tree","survey_structure", "capture_map", "style_road", "publish_area", "prepare_area", "export_art_bundle", "import_presentation", "show_map"):
         raise ValueError("Unknown tool")
     if (root / "request.json").exists():
         raise ValueError("A request is pending. Open author map to consume it before sending another.")
@@ -58,7 +60,7 @@ def call(root, name, args):
         (root/"art-upload.json").write_text(json.dumps(manifest),encoding="utf-8")
         args={k:v for k,v in args.items() if k not in ("png_path","manifest_path")}
     request_id = str(uuid.uuid4())
-    request = dict(args, id=request_id, created=int(time.time()*1000), action={"capture_map":"capture","style_road":"road_style","publish_area":"publish_area","prepare_area":"prepare_area","export_art_bundle":"export_art","import_presentation":"import_art","show_map":"show_view"}[name])
+    request = dict(args, id=request_id, created=int(time.time()*1000), action={"mark_surveyed_tree":"mark_surveyed_tree","survey_structure":"survey_structure","capture_map":"capture","style_road":"road_style","publish_area":"publish_area","prepare_area":"prepare_area","export_art_bundle":"export_art","import_presentation":"import_art","show_map":"show_view"}[name])
     tmp = root / "request.tmp"
     tmp.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, root / "request.json")

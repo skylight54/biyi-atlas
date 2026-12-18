@@ -67,6 +67,19 @@ public class AtlasScreen extends Screen {
         return authorMode;
     }
     private Tool tool = Tool.SELECT;
+    private Tool drawTarget = Tool.SELECT;
+    private PublishStep publishStep;
+
+    private enum PublishStep { NO_AREA, BUSY, COLLECT, PAUSE, PUBLISH, STYLE }
+    private PublishStep publishStep(AtlasRegion area) {
+        if (area == null) return PublishStep.NO_AREA;
+        String id = area.id();
+        if (com.biyi.atlas.net.AreaTerrainMessage.publishing(id)) return PublishStep.BUSY;
+        if (AtlasMapSession.collecting(id)) return PublishStep.PAUSE;
+        if (AtlasMapSession.canPublish(id)) return PublishStep.PUBLISH;
+        if (AtlasMapSession.canPublishStyle(id)) return PublishStep.STYLE;
+        return PublishStep.COLLECT;
+    }
     private final List<double[]> pendingRoad = new ArrayList<>();
     private final List<double[]> pendingRegion = new ArrayList<>();
     private AtlasPlace hoveredPlace;
@@ -91,7 +104,10 @@ public class AtlasScreen extends Screen {
     private enum UiSection {WORKFLOW,TOOLS,REGIONS,WAYPOINT,INSPECTOR,VIEW,PERSONAL,SETTINGS,AI,CHROME}
     private UiSection buildingSection=UiSection.TOOLS,drawerSection=UiSection.TOOLS;
     private final EditorWorkbench bench = new EditorWorkbench();
-    private int journeyTiles;
+    private EditorWorkbench.Action benchMenu;
+    private AtlasUiLayout.Rect benchPopup;
+    private int benchScroll,benchMaxScroll;
+    private final java.util.Set<String> collapsedBenchRegions=new java.util.HashSet<>();
     private boolean drawerOpen;
     private boolean mapDragAllowed;
     private int drawerScroll,drawerMaxScroll;
@@ -123,6 +139,7 @@ public class AtlasScreen extends Screen {
     private void arrangeUi(){
         buttons.removeIf(b->b.section==UiSection.CHROME);
         String selected=selectionKey();
+        if(drawerSection==UiSection.INSPECTOR&&selected.isEmpty())drawerOpen=false;
         if(!selected.isEmpty()&&!selected.equals(lastUiSelection)){drawerOpen=true;drawerSection=UiSection.INSPECTOR;drawerScroll=0;}
         lastUiSelection=selected;
         var frame=uiFrame();var dock=frame.drawer();
@@ -130,23 +147,15 @@ public class AtlasScreen extends Screen {
         java.util.List<AtlasButton> shown=new ArrayList<>();
         for(var b:buttons){
             b.visible=false;
-            boolean belongs=b.section==drawerSection|| (drawerSection==UiSection.REGIONS && b.section==UiSection.WORKFLOW && b.label.equals("画区域"));
-            if(!belongs||!drawerOpen)continue;
-            if(b.section==UiSection.REGIONS&&(b.label.startsWith("区域 ▼")||b.label.startsWith("区域 ▶")))continue;
-            if(b.section==UiSection.WAYPOINT&&(b.label.startsWith("路标 ▼")||b.label.startsWith("路标 ▶")))continue;
-            if(b.section==UiSection.SETTINGS&&b.sourceX==MARGIN&&b.sourceY==MARGIN)continue;
+            if(!drawerOpen||b.section!=drawerSection)continue;
             shown.add(b);
         }
-        shown.sort(java.util.Comparator.comparingInt((AtlasButton b)->b.section.ordinal())
-                .thenComparingInt(b->b.section==UiSection.TOOLS ? (b.sourceW==74?b.sourceY:b.icon!=null?20000+b.sourceY:java.util.Set.of("选择","画道路","画区域","放传送点").contains(b.label)?10000+b.sourceY:30000+b.sourceY) : b.section==UiSection.WORKFLOW?switch(b.label){
-                    case "绘制区域"->0;case "设地图范围"->1;case "一键加载区域"->2;
-                    case "取消准备"->3;case "发布底图"->4;default->5;
-                }:b.sourceY).thenComparingInt(b->b.sourceX));
         java.util.List<AtlasUiLayout.Size> sizes=new ArrayList<>();
         for(var b:shown){
-            int width=b.icon!=null?24:Math.max(font.width(b.label)+12,b.sourceW);
-            if(b.section==UiSection.REGIONS)width=dock.width()-20;
-            if(b.section==UiSection.WAYPOINT&&b.sourceW>100)width=dock.width()-48;
+            int width=b.icon!=null?24:dock.width()-20;
+            if(b.section==UiSection.INSPECTOR&&authorMode&&dock.width()>=146
+                    &&font.width(b.label)<=((dock.width()-24)/2)-8&&!b.label.equals("删除")&&!b.label.equals("3D 编辑与采样"))
+                width=(dock.width()-24)/2;
             sizes.add(new AtlasUiLayout.Size(width,Math.max(20,b.sourceH)));
         }
         var positions=AtlasUiLayout.flow(dock.width()-20,sizes);
@@ -166,40 +175,55 @@ public class AtlasScreen extends Screen {
                 var button = new AtlasButton(c.x(), c.y(), c.width(), 18, action.label, null, () -> {
                     switch (action) {
                         case SETTINGS -> minecraft.setScreen(new EditorServiceScreen(editor));
-                        case TREE -> openDrawer(UiSection.REGIONS);
-                        case PROPERTIES -> openDrawer(UiSection.INSPECTOR);
-                        case TOOLS -> openDrawer(UiSection.TOOLS);
-                        case PROJECT -> openDrawer(UiSection.WORKFLOW);
+                        case MARKERS -> {
+                            closeBenchMenu();arrangeUi();
+                            minecraft.setScreen(new MarkerDirectoryScreen(editor,dimension,viewLayer));
+                        }
+                        case STYLE -> {
+                            var target=publishArea();
+                            if(target==null && selectedRegion==null)target=AtlasMapSession.active();
+                            if(target==null||target.layer()!=0||!target.dimension().equals(minecraft.level.dimension().location())){
+                                message("请选择当前维度的地表地图范围");return;
+                            }
+                            closeBenchMenu();arrangeUi();
+                            if(AtlasMapSession.active()==null||!target.id().equals(AtlasMapSession.active().id()))
+                                AtlasMapSession.select(target);
+                            minecraft.setScreen(new InkStyleScreen(editor,target));
+                        }
+                        case TREE, TOOLS, DRAW, PUBLISH -> {
+                            benchMenu=benchMenu==action?null:action;
+                            if (benchMenu == EditorWorkbench.Action.DRAW) drawTarget = tool == Tool.TELEPORT ? Tool.PLACE : tool;
+                            if(benchMenu==EditorWorkbench.Action.PUBLISH){
+                                var target=publishArea();
+                                if(target!=null&&!AtlasMapSession.matches(target.id()))AtlasMapSession.select(target);
+                            }
+                            benchScroll=0;arrangeUi();
+                        }
+                        case MCP -> { benchMenu=EditorWorkbench.Action.MCP;arrangeUi(); }
                         case CLOSE -> onClose();
                         case PREVIEW -> {
-                            if (selectedRegion != null && selectedRegion.mapArea() && AtlasUnlocks.isVisible(selectedRegion.id()))
-                                AtlasMapSession.select(selectedRegion);
-                            editor.openPreview(this, dimension, viewLayer);
-                        }
-                        case REFERENCE, BASE, ART -> {
-                            bench.surface = EditorWorkbench.Surface.valueOf(action.name());
-
-                            rebuildButtons();
+                            var target=publishArea();
+                            if(target!=null&&!AtlasMapSession.matches(target.id())&&AtlasUnlocks.isVisible(target.id()))
+                                AtlasMapSession.select(target);
+                            editor.openPreview(this, dimension);
                         }
                         case UNDO -> {
                             var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
                             if (drawing && !points.isEmpty()) points.remove(points.size()-1);
                             else moveEditHistory(false);
                         }
-                        case CANCEL -> { if (tool == Tool.REGION) pendingRegion.clear(); else pendingRoad.clear(); }
+                        case CANCEL -> cancelDrawing();
                         case FINISH -> { if (tool == Tool.REGION) finishRegion(); else if (tool == Tool.ROAD) finishRoad(); }
                     }
                 });
-                button.selected = action.name().equals(bench.surface.name())
-                        || drawerOpen && switch (action) {
-                            case TREE -> drawerSection == UiSection.REGIONS;
-                            case TOOLS -> drawerSection == UiSection.TOOLS;
-                            case PROPERTIES -> drawerSection == UiSection.INSPECTOR;
-                            case PROJECT -> drawerSection == UiSection.WORKFLOW;
-                            default -> false;
-                        };
+                button.selected = action==benchMenu;
+                button.primary=action==EditorWorkbench.Action.DRAW||action==EditorWorkbench.Action.FINISH;
                 buttons.add(button);
             }
+            if(drawerOpen)buttons.add(new AtlasButton(dock.x()+dock.width()-34,dock.y()+5,28,16,"收起",null,()->{
+                drawerOpen=false;arrangeUi();
+            }));
+            addBenchPopup();
             return;
         }
         var nav=new ArrayList<UiSection>();
@@ -220,9 +244,168 @@ public class AtlasScreen extends Screen {
         buttons.add(new AtlasButton(16+close.x(),34+close.y(),42,18,"关闭",null,this::onClose));
         if(drawerOpen)buttons.add(new AtlasButton(dock.x()+dock.width()-38,dock.y()+7,30,18,"收起",null,()->{drawerOpen=false;rebuildButtons();}));
     }
+    private record BenchRegion(AtlasRegion region,int depth,boolean branch){}
+    private void appendBenchRegions(List<BenchRegion> out,Map<String,List<AtlasRegion>> tree,String parent,int depth,
+                                    java.util.Set<String> seen){
+        for(var region:tree.getOrDefault(parent,List.of())){
+            if(!seen.add(region.id()))continue;
+            boolean branch=tree.containsKey(region.id());
+            out.add(new BenchRegion(region,depth,branch));
+            if(branch&&!collapsedBenchRegions.contains(region.id()))
+                appendBenchRegions(out,tree,region.id(),depth+1,seen);
+        }
+    }
+    private List<BenchRegion> benchRegions(){
+        var regions=AtlasContent.get().regionsAt(dimension,viewLayer);
+        var ids=regions.stream().map(AtlasRegion::id).collect(java.util.stream.Collectors.toSet());
+        Map<String,List<AtlasRegion>> tree=new java.util.LinkedHashMap<>();
+        for(var region:regions)tree.computeIfAbsent(ids.contains(region.parent())?region.parent():"",k->new ArrayList<>()).add(region);
+        var rows=new ArrayList<BenchRegion>();
+        appendBenchRegions(rows,tree,"",0,new java.util.HashSet<>());
+        return rows;
+    }
+    private void benchControl(int x,int y,int w,String text,boolean active,Runnable action){
+        var button=new AtlasButton(x,y,w,18,text,null,action);
+        button.popupControl=true;button.selected=active;buttons.add(button);
+    }
+    private void publishControl(int x,int y,int w,String label,java.util.function.BooleanSupplier enabled,Runnable run){
+        var button=new AtlasButton(x,y,w,18,label,null,run);
+        button.primary=!label.equals("暂停采集");button.popupControl=true;button.enabled=enabled;
+        buttons.add(button);
+    }
+    private void closeBenchMenu(){benchMenu=null;benchPopup=null;}
+    private void referenceMode(ReferencePalette.Mode mode){
+        bench.mode=mode;bench.surface=EditorWorkbench.Surface.REFERENCE;
+        closeBenchMenu();rebuildButtons();
+    }
+    private AtlasRegion publishArea(){
+        var region=selectedRegion==null?viewArea:selectedRegion;
+        if(region==null&&AtlasMapSession.active()!=null&&AtlasMapSession.active().dimension().equals(dimension))
+            region=AtlasMapSession.active();
+        var content=AtlasContent.get();
+        for(int depth=0;region!=null&&region.isChild()&&depth<8;depth++)region=content.regionById(region.parent());
+        return region!=null&&region.mapArea()&&!region.isChild()?region:null;
+    }
+    private void addBenchPopup(){
+        benchPopup=null;
+        if(benchMenu==null)return;
+        int x=switch(benchMenu){case TREE->8;case TOOLS->53;case DRAW->188;default->233;};
+        int w=Math.min(174,width-16),y=51;
+        if(benchMenu==EditorWorkbench.Action.PUBLISH){
+            w=Math.min(292,width-16);x=(width-w)/2;y=Math.max(4,(height-140)/2);
+        }else if(benchMenu==EditorWorkbench.Action.MCP){
+            w=Math.min(260,width-16);x=(width-w)/2;y=Math.max(4,(height-138)/2);
+        }
+        else {
+            x=Math.min(x,width-w-8);
+            if(benchMenu!=EditorWorkbench.Action.TREE)y=Math.min(y,Math.max(4,height-151));
+        }
+        int left=x+6,top=y+21,inner=w-12,half=(inner-4)/2;
+        switch(benchMenu){
+            case TREE -> {
+                var rows=benchRegions();
+                int maxRows=Math.max(1,(height-y-55)/20);
+                benchMaxScroll=Math.max(0,rows.size()-maxRows);
+                benchScroll=Math.max(0,Math.min(benchScroll,benchMaxScroll));
+                int count=Math.min(maxRows,rows.size()-benchScroll);
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,Math.max(42,27+count*20));
+                for(int i=0;i<count;i++){
+                    var row=rows.get(benchScroll+i);var region=row.region();
+                    int ind=Math.min(3,row.depth())*10,py=top+i*20;
+                    if(row.branch())benchControl(left+ind,py,18,collapsedBenchRegions.contains(region.id())?"▸":"▾",false,()->{
+                        if(!collapsedBenchRegions.add(region.id()))collapsedBenchRegions.remove(region.id());
+                        arrangeUi();
+                    });
+                    int padding=ind+(row.branch()?20:0);
+                    benchControl(left+padding,py,inner-padding,shortRegionLabel(region),region.equals(selectedRegion),()->{
+                        closeBenchMenu();clearSelectionExcept(region);selectedRegion=region;setLastSelectedRegion(region);
+                        drawerOpen=true;drawerSection=UiSection.INSPECTOR;drawerScroll=0;rebuildButtons();
+                    });
+                }
+            }
+            case TOOLS -> {
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,145);
+                int i=0;
+                for(var mode:ReferencePalette.Mode.values()){
+                    benchControl(left,top+i++*20,inner,mode.label+"  ·  "+switch(mode){case DAY->"Day";case NIGHT->"Night";case TOPO->"Topo";},bench.surface==EditorWorkbench.Surface.REFERENCE&&bench.mode==mode,()->referenceMode(mode));
+                }
+                benchControl(left,top+60,inner,"返回工作画布",bench.surface==EditorWorkbench.Surface.BASE,
+                        ()->setBenchSurface(EditorWorkbench.Surface.BASE));
+                benchControl(left,top+80,half,"视图与楼层",false,()->{closeBenchMenu();openDrawer(UiSection.VIEW);});
+                benchControl(left+half+4,top+80,half,"路网管理",false,()->{closeBenchMenu();openDrawer(UiSection.WORKFLOW);});
+                benchControl(left,top+100,inner,"MCP 连接详情",false,()->{benchMenu=EditorWorkbench.Action.MCP;arrangeUi();});
+            }
+            case DRAW -> {
+                List<Tool> targets=List.of(Tool.REGION,Tool.ROAD,Tool.AUTHOR_WAYPOINT,Tool.PLACE);
+                List<Brush> brushes=drawTarget==Tool.REGION?List.of(Brush.POLY,Brush.FREEHAND,Brush.CIRCLE,Brush.RECT):
+                        drawTarget==Tool.ROAD?List.of(Brush.POLY,Brush.FREEHAND,Brush.LINE):List.of();
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,drawTarget==Tool.SELECT?90:106+Math.max(1,(brushes.size()+1)/2)*20);
+                for(int i=0;i<targets.size();i++){
+                    var target=targets.get(i);
+                    String label=switch(target){case REGION->"区域边界";case ROAD->"道路";case AUTHOR_WAYPOINT->"路标";default->"地标";};
+                    benchControl(left+i%2*(half+4),top+i/2*20,half,label,target==drawTarget,()->{
+                        if((!pendingRoad.isEmpty()||!pendingRegion.isEmpty())&&target!=tool){
+                            message("请先完成或取消当前绘制");return;
+                        }
+                        drawTarget=target;arrangeUi();
+                    });
+                }
+                for(int i=0;i<brushes.size();i++){
+                    var brush=brushes.get(i);
+                    benchControl(left+i%2*(half+4),top+57+i/2*20,half,brush.label,drawTarget==tool&&brush==brushForCurrentTool(),()->{
+                        if ((!pendingRegion.isEmpty() || !pendingRoad.isEmpty()) && brush != brushForCurrentTool()) {
+                            message("请先完成或取消当前绘制");return;
+                        }
+                        tool=drawTarget;editLayer=viewLayer;
+                        if(tool==Tool.REGION)regionBrush=brush;else roadBrush=brush;
+                        closeBenchMenu();rebuildButtons();
+                    });
+                }
+                if(drawTarget==Tool.AUTHOR_WAYPOINT){
+                    benchControl(left,top+57,half,"普通路标",!npcBrush,()->selectMarkerBrush(false));
+                    benchControl(left+half+4,top+57,half,"NPC",npcBrush,()->selectMarkerBrush(true));
+                }else if(drawTarget==Tool.PLACE){
+                    benchControl(left,top+57,half,"选择图标",false,()->{
+                        closeBenchMenu();drawerOpen=true;drawerSection=UiSection.TOOLS;drawerScroll=0;rebuildButtons();
+                    });
+                    benchControl(left+half+4,top+57,half,"传送点",false,()->{editLayer=viewLayer;tool=Tool.TELEPORT;closeBenchMenu();rebuildButtons();});
+                }
+                benchControl(left,y+benchPopup.height()-22,inner,"返回选择",drawTarget==Tool.SELECT,()->{
+                    if(!pendingRegion.isEmpty()||!pendingRoad.isEmpty()){message("请先完成或取消当前绘制");return;}
+                    tool=Tool.SELECT;closeBenchMenu();rebuildButtons();
+                });
+            }
+            case PUBLISH -> {
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,140);
+                var target=publishArea();
+                String id=target==null?"":target.id();
+                publishStep=publishStep(target);
+                switch(publishStep){
+                    case PAUSE -> publishControl(left,y+94,inner,"暂停采集",()->AtlasMapSession.collecting(id),
+                            com.biyi.atlas.net.AreaTerrainMessage::cancelPrepare);
+                    case COLLECT -> publishControl(left,y+94,inner,"采集 2.5D 地形",()->publishStep(target)==PublishStep.COLLECT,
+                            ()->message(AtlasMapSession.prepare(id)));
+                    case PUBLISH -> publishControl(left,y+94,inner,"发布 2.5D 地图",()->AtlasMapSession.canPublish(id),
+                            ()->message(AtlasMapSession.publish(id)));
+                    case STYLE -> publishControl(left,y+94,inner,"仅更新风格",()->AtlasMapSession.canPublishStyle(id),
+                            ()->message(AtlasMapSession.publishStyle(id)));
+                    default -> {}
+                }
+                benchControl(left,y+116,inner,"返回编辑",false,()->{closeBenchMenu();arrangeUi();});
+            }
+            case MCP -> {
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,138);
+                benchControl(left,y+113,inner,"返回编辑",false,()->{closeBenchMenu();arrangeUi();});
+            }
+            default -> {}
+        }
+    }
+    private void setBenchSurface(EditorWorkbench.Surface surface){
+        bench.surface=surface;closeBenchMenu();rebuildButtons();
+    }
     private String sectionName(UiSection section){return switch(section){
-        case TOOLS->"工具";case REGIONS->"区域";case WAYPOINT->"路标";
-        case INSPECTOR->authorMode?"属性":"详情";case VIEW->"视图";case PERSONAL->"设置";case SETTINGS->"工程";case AI->"MCP";default->"操作";
+        case TOOLS->"地标图标";case REGIONS->"区域";case WAYPOINT->"路标";case WORKFLOW->"路网";
+        case INSPECTOR->authorMode?"属性":"详情";case VIEW->"视图";case PERSONAL->"设置";case SETTINGS->"显示规则";case AI->"MCP";default->"操作";
     };}
     public static void showForAi(boolean author,String panel){
         if (author && (!AtlasAuthoring.confirmed() || Minecraft.getInstance().player == null
@@ -231,9 +414,22 @@ public class AtlasScreen extends Screen {
         Minecraft.getInstance().setScreen(screen);
         screen.drawerSection=switch(panel){case "details"->UiSection.INSPECTOR;case "mcp"->UiSection.AI;case "regions"->UiSection.REGIONS;default->UiSection.VIEW;};
         if(screen.drawerSection==UiSection.INSPECTOR){screen.selectedRegion=AtlasMapSession.active();screen.lastUiSelection=screen.selectionKey();}
-        screen.drawerOpen=!panel.equals("none");screen.rebuildButtons();
+        screen.drawerOpen=!panel.equals("none");
+        if(author&&(panel.equals("regions")||panel.equals("mcp"))){
+            screen.drawerOpen=false;
+            screen.benchMenu=panel.equals("regions")?EditorWorkbench.Action.TREE:EditorWorkbench.Action.MCP;
+        }
+        screen.rebuildButtons();
     }
     /** 作者模式：调色板里选中的"画笔"图标（点击地图就放这个）。 */
+    private boolean npcBrush;
+    private void selectMarkerBrush(boolean npc){
+        editLayer=viewLayer;
+        tool=Tool.AUTHOR_WAYPOINT;
+        npcBrush=npc;
+        closeBenchMenu();rebuildButtons();
+        message("右键地图放置"+(npc?" NPC":"路标")+" · 左键选择");
+    }
     private String brushIcon = "town";
     /** 面板开关 */
     private boolean paletteOpen = true;
@@ -268,9 +464,16 @@ public class AtlasScreen extends Screen {
     public boolean revealing(){return revealRegion!=null;}
     public String revealStatus(){return revealRegion==null?"无演出":revealRegion.id()+" · "+(revealDissolve<0?"聚焦/等待底图":String.format("散雾 %.0f%%",revealProgress()*100));}
     public static void openReveal(AtlasRegion region){
+        if(region==null||!AtlasVisibility.regionVisible(region.id()))return;
         var mc=Minecraft.getInstance();var screen=createScreen(false);mc.setScreen(screen);
         screen.dimension=region.dimension();screen.viewLayer=region.layer();screen.drawerOpen=false;
         AtlasRegion area=screen.outermostMapArea(region);
+        if(screen instanceof PlayerAtlasScreen player && area!=null && area.mapArea() && region.layer()==0
+                && mc.level!=null && region.dimension().equals(mc.level.dimension().location()) && AtlasVisibility.regionVisible(area.id())){
+            player.beginGrowth(area,region);
+            mc.getSoundManager().play(net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(net.minecraft.sounds.SoundEvents.AMETHYST_BLOCK_CHIME,.75f,.45f));
+            return;
+        }
         if(area!=null&&area.mapArea())AtlasMapSession.select(area);
         screen.viewArea=area;screen.revealRegion=region;screen.revealOpened=net.minecraft.Util.getMillis();
         double[] b=region.bounds();double fit=screen.revealZoom(region);
@@ -331,7 +534,7 @@ public class AtlasScreen extends Screen {
     public AtlasScreen(boolean authorMode) {
         super(Component.literal(AtlasStyle.INSTANCE.title()));
         this.authorMode = authorMode;
-        this.drawerOpen=authorMode;
+        this.drawerOpen=false;
         if (authorMode) drawerSection = UiSection.REGIONS;
         Minecraft minecraft = Minecraft.getInstance();
         this.dimension = minecraft.level != null
@@ -422,8 +625,9 @@ public class AtlasScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         updateReveal();
+        if (benchMenu == EditorWorkbench.Action.PUBLISH && publishStep != publishStep(publishArea())) arrangeUi();
         blitBudget = authorMode ? BLIT_BUDGET_PER_FRAME * 4 : BLIT_BUDGET_PER_FRAME;   // 每帧重置渲染预算（作者模式放宽）
-        renderPaper(graphics);
+        if(!authorMode)renderPaper(graphics);
 
         int left = MARGIN;
         int top = MARGIN;
@@ -434,8 +638,11 @@ public class AtlasScreen extends Screen {
         // 之前的 bug 就是"整屏纸色统一层"画在地图内容之后，把地块/路标全盖没了
         // （玩家箭头因为 translate(...,200) 抬高了 z 才幸存）。
         // 所以：底纸 → 整屏纸色/边框 → 地图内容 → 文字。
-        renderSepia(graphics, left, top, right, bottom);
-        renderFrame(graphics, left, top, right, bottom);
+        if (authorMode) AtlasMapChrome.backdrop(graphics,width,height);
+        else {
+            renderSepia(graphics, left, top, right, bottom);
+            renderFrame(graphics, left, top, right, bottom);
+        }
 
         // 地图内容再抬高 1 个 z，确保不会被任何覆盖层压住。
         PoseStack pose = graphics.pose();
@@ -447,20 +654,18 @@ public class AtlasScreen extends Screen {
             renderDebugSwatches(graphics, 180);
         }
         // 同一"层"内的绘制顺序（从下往上）：
-        //   0 旅行地图底片（作者参考）  1 作者手绘地图图层  2 区域  3 道路  4 标记/地点/路标  5 玩家箭头
+        //   0 原生实景参考（作者参考）  1 作者手绘地图图层  2 区域  3 道路  4 标记/地点/路标  5 玩家箭头
         renderMapContent(graphics);
         pose.popPose();
 
         if (DEBUG_SWATCHES) {
             renderDebugSwatches(graphics, 330);
         }
-        if (authorMode && !MINIMAL_UI) {
-            renderAuthorToolbar(graphics, left, top);
-        }
-        // 面板与文字抬到 z=2：地图内容在 z=1，避免地图图层盖住界面
+
+        // The player marker is elevated above the map, so panels need a higher overlay plane.
         PoseStack overlayPose = graphics.pose();
         overlayPose.pushPose();
-        overlayPose.translate(0.0F, 0.0F, 2.0F);
+        overlayPose.translate(0.0F, 0.0F, 12.0F);
         renderVertexHandles(graphics);
         if(revealing())renderRevealOverlay(graphics);
         else {renderTexts(graphics,left,top,right,bottom);renderPanels(graphics);}
@@ -497,20 +702,20 @@ public class AtlasScreen extends Screen {
                     (x, z) -> (authorMode||AtlasMapSession.inside(x,z))&&elementVisible(AtlasVisibility.Kind.MARKER, null, x, z));
         }
         var artArea=AtlasMapSession.active();
-        if((!authorMode || bench.surface == EditorWorkbench.Surface.ART) && AtlasPresentation.usable(artArea)&&artArea.dimension().equals(dimension)&&artArea.layer()==viewLayer){
+        if(!authorMode && AtlasPresentation.usable(artArea)&&artArea.dimension().equals(dimension)&&artArea.layer()==viewLayer){
             double[] b=artArea.bounds();
             AtlasPresentationRenderer.draw(graphics,AtlasPresentation.texture(),AtlasPresentation.registration(),b,artArea.outline(),width,height,centerX,centerZ,pixelsPerBlock);
         }
-        journeyTiles = 0;
-        if (authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0) renderJourneyUnderlay(graphics);
+        if (authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0) renderSurfaceReference(graphics);
         // 映像图已停用；旧存档字段仅作兼容保留。
+        preparePlayerPlaces(mapLabels);
         renderRegions(graphics);
         renderRoads(graphics);
         renderBrushPreview(graphics);
         renderRoute(graphics);
         renderPendingRect(graphics);
         renderMarkers(graphics);
-        renderPlaces(graphics);
+        renderPlaces(graphics,mapLabels);
         renderWaypoints(graphics);
         renderPlayerArrow(graphics);
         // Fog is composited after all map elements so the reveal also unveils roads/labels.
@@ -570,7 +775,7 @@ public class AtlasScreen extends Screen {
         renderMapContent(graphics);
     }
 
-    private void renderPaper(GuiGraphics graphics) {
+    protected final void renderPaper(GuiGraphics graphics) {
         int columns = (this.width + PAPER_SIZE - 1) / PAPER_SIZE;
         int rows = (this.height + PAPER_SIZE - 1) / PAPER_SIZE;
         for (int column = 0; column < columns; column++) {
@@ -681,7 +886,7 @@ public class AtlasScreen extends Screen {
     private static final ResourceLocation FALLBACK_ICON =
             new ResourceLocation(BiyiAtlas.MODID, MARKER_TEXTURE_PREFIX + "pin.png");
 
-    private static ResourceLocation iconTexture(String icon) {
+    static ResourceLocation iconTexture(String icon) {
         // 自定义标记图标（作者导入的 PNG）直接走动态贴图路径
         if (CustomIcons.isCustom(icon)) {
             return CustomIcons.texture(icon);
@@ -942,21 +1147,6 @@ public class AtlasScreen extends Screen {
         return List.of();
     }
 
-    /** 笔刷切换按钮。 */
-    private AtlasButton brushButton(int x, int width, Brush brush, boolean region) {
-        AtlasButton button = new AtlasButton(x, panelContentY + 108, width, 16, "笔刷：" + brush.label, null, () -> {
-            if (region) {
-                regionBrush = brush;
-            } else {
-                roadBrush = brush;
-            }
-            message("笔刷：" + brush.label + (brush == Brush.POLY
-                    ? "（右键逐点添加）" : "（右键按住拖拽成形，松手生成）"));
-            rebuildButtons();
-        });
-        button.selected = (region ? regionBrush : roadBrush) == brush;
-        return button;
-    }
     /** 拖拽中的形状预览。 */
     private void renderBrushPreview(GuiGraphics graphics) {
         if (!brushDragging) {
@@ -1114,6 +1304,7 @@ public class AtlasScreen extends Screen {
 
     /** 信息窗里的"规划路线 / 清除路线"按钮（单槽位切换）。 */
     private void addRouteButton(int x, int y, int width, double worldX, double worldZ, String name) {
+        if(authorMode)return;
         boolean sameTarget = AtlasRoute.has() && !name.isEmpty() && name.equals(AtlasRoute.targetName());
         buttons.add(new AtlasButton(x, y, width, 16, sameTarget ? "清除路线" : "规划路线", null, () -> {
             if (sameTarget) {
@@ -1353,76 +1544,20 @@ public class AtlasScreen extends Screen {
 
     private static final Map<ResourceLocation, Integer> IMAGE_SIZES = new HashMap<>();
 
-    /** 旅行地图底片：给作者画区域时当参考，不写入任何数据。 */
-    private void renderJourneyUnderlay(GuiGraphics graphics) {
+    /** 原生实景参考：给作者画区域时当参考，不写入任何数据。 */
+    private void renderSurfaceReference(GuiGraphics graphics) {
         if (!authorMode || !AtlasAuthoring.confirmed()) {
             return;
         }
         if (minecraft.level == null || !dimension.equals(minecraft.level.dimension().location())) return;
         {
-            if (surfaceReference == null) surfaceReference = new EditorSurfaceReference();
+            var surfaceReference=EditorSurfaceReference.INSTANCE;
             graphics.enableScissor(MARGIN,MARGIN,width-MARGIN,height-MARGIN);
-            try { surfaceReference.draw(graphics, viewport()); }
+            try { surfaceReference.draw(graphics, viewport(), bench.mode); }
             finally { graphics.disableScissor(); }
         }
-        if (!journeyUnderlay) return;
-        java.nio.file.Path dir = JourneyMapImport.currentLayerDir();
-        if (dir == null) {
-            return;
-        }
-        int region = JourneyMapImport.regionSize();
-        int minRegionX = Math.floorDiv((int) Math.floor(worldXOf(0)), region);
-        int maxRegionX = Math.floorDiv((int) Math.floor(worldXOf(this.width)), region);
-        int minRegionZ = Math.floorDiv((int) Math.floor(worldZOf(0)), region);
-        int maxRegionZ = Math.floorDiv((int) Math.floor(worldZOf(this.height)), region);
-        for (int rz = minRegionZ; rz <= maxRegionZ; rz++) {
-            for (int rx = minRegionX; rx <= maxRegionX; rx++) {
-                java.nio.file.Path file = dir.resolve(rx + "," + rz + ".png");
-                if (!java.nio.file.Files.isRegularFile(file)) {
-                    continue;
-                }
-                ResourceLocation texture = jmTexture(file, rx, rz);
-                if (texture == null) {
-                    continue;
-                }
-                int x0 = (int) Math.round(screenX((double) rx * region));
-                int y0 = (int) Math.round(screenY((double) rz * region));
-                int x1 = (int) Math.round(screenX((double) (rx + 1) * region));
-                int y1 = (int) Math.round(screenY((double) (rz + 1) * region));
-                int[] clip = clipToMap(x0, y0, x1, y1);
-                if (clip == null) {
-                    continue;
-                }
-                float u = (float) ((clip[0] - x0) / (double) (x1 - x0) * region);
-                float v = (float) ((clip[1] - y0) / (double) (y1 - y0) * region);
-                int uWidth = Math.max(1, (int) Math.ceil((clip[2] - clip[0]) / (double) (x1 - x0) * region));
-                int vHeight = Math.max(1, (int) Math.ceil((clip[3] - clip[1]) / (double) (y1 - y0) * region));
-                journeyTiles++;
-                graphics.setColor(1.0F, 1.0F, 1.0F, 0.9F);
-                graphics.blit(texture, clip[0], clip[1], clip[2] - clip[0], clip[3] - clip[1],
-                        u, v, uWidth, vHeight, region, region);
-            }
-        }
-        graphics.setColor(1.0F, 1.0F, 1.0F, 1.0F);
     }
 
-    private ResourceLocation jmTexture(java.nio.file.Path file, int rx, int rz) {
-        String key = file.toString();
-        ResourceLocation cached = JM_TEXTURES.get(key);
-        if (cached != null) {
-            return cached;
-        }
-        ResourceLocation texture = new ResourceLocation(BiyiAtlas.MODID,
-                "textures/jm/" + Math.abs(key.hashCode()) + "_" + rx + "_" + rz + ".png");
-        LocationCapture.register(texture, file);
-        JM_TEXTURES.put(key, texture);
-        return texture;
-    }
-
-    private static final Map<String, ResourceLocation> JM_TEXTURES = new HashMap<>();
-    private EditorSurfaceReference surfaceReference;
-
-    /** 框选矩形（作者用来划定"生成俯视图/导入旅行地图"的范围）。 */
     private void renderPendingRect(GuiGraphics graphics) {
         if (rectStage == 0) {
             return;
@@ -1540,6 +1675,16 @@ public class AtlasScreen extends Screen {
         // 缩到能看全大区域 → 画大区域图；放大到能看全小区域 → 画小区域图；再放大 → 都不画。
         for (AtlasRegion region : AtlasContent.get().regionsAt(dimension, viewLayer)) {
             boolean unlocked = AtlasUnlocks.isVisible(region.id());
+            if (authorMode && selectedRegion != null && selectedRegion.id().equals(region.id())) {
+                for (var mark : region.entranceMarks()) {
+                    int mx = (int)Math.round(screenX(mark.getX() + .5));
+                    int my = (int)Math.round(screenY(mark.getZ() + .5));
+                    if (iconVisible(mx, my)) {
+                        graphics.fill(mx-2,my-2,mx+3,my+3,0xff244f45);
+                        graphics.fill(mx-1,my-1,mx+2,my+2,0xffabefbc);
+                    }
+                }
+            }
             // 未解锁时"是否画边界"由作者设置决定，但**迷雾与隐藏不受它影响**（D-15 解耦）
             if (!unlocked && !region.showOutlineWhenLocked() && authorMode) {
                 continue;
@@ -1558,7 +1703,7 @@ public class AtlasScreen extends Screen {
             int labelX = (int) Math.round(screenX(region.labelX()));
             int labelY = (int) Math.round(screenY(region.labelZ()));
             if (iconVisible(labelX, labelY) && (region.mapArea()||pixelsPerBlock>=.18||(selectedRegion!=null&&selectedRegion.id().equals(region.id())))) {
-                String label = region.labelText() + (unlocked ? "" : "（未解锁）");
+                String label = shortRegionLabel(region) + (unlocked ? "" : " · 锁定");
                 int width = this.font.width(label);
                 if (!reserveMapLabel(labelX - width / 2 - 3, labelY - 4, width + 6, 10)) continue;
                 drawMapLabel(graphics,label,labelX-width/2,labelY-3,unlocked?0xFF48514A:0xFF8A7A66);
@@ -1825,9 +1970,14 @@ public class AtlasScreen extends Screen {
     }
 
     /** 地点 / 传送点：图标 + 名称，追踪中的加一圈高亮。 */
-    private void renderPlaces(GuiGraphics graphics) {
+    protected List<AtlasPlace> mapPlaces(ResourceLocation dim,int layer){
+        return authorMode?AtlasContent.get().placesAt(dim,layer):PlayerMarkers.at(dim,layer);
+    }
+    protected int markerNameColor(AtlasPlace p,int fallback){return PlayerMarkers.color(p,fallback);}
+    protected void preparePlayerPlaces(List<int[]> occupied) {}
+    protected void renderPlaces(GuiGraphics graphics,List<int[]> occupied) {
         AtlasTracker.Target target = AtlasTracker.target();
-        for (AtlasPlace place : AtlasContent.get().placesAt(dimension, viewLayer)) {
+        for (AtlasPlace place : mapPlaces(dimension,viewLayer)) {
             if (!elementVisible(AtlasVisibility.Kind.PLACE, place.region(), place.x(), place.z())) {
                 continue;
             }
@@ -1837,7 +1987,7 @@ public class AtlasScreen extends Screen {
                 continue;
             }
             boolean hovered = place.equals(hoveredPlace);
-            boolean tracked = target != null && target.name().equals(place.name())
+            boolean tracked = target != null && target.name().equals(place.name()) && target.x()==place.x() && target.z()==place.z()
                     && target.dimension().equals(place.dimension());
             if (tracked) {
                 blitRect(graphics, x - 12, y - 22, x + 12, y + 6, 0x66FFD24A);
@@ -1851,7 +2001,7 @@ public class AtlasScreen extends Screen {
             if (place.alwaysLabel() || hovered) {
                 int labelWidth = this.font.width(place.name());
                 if (hovered || reserveMapLabel(x - labelWidth / 2, y + 3, labelWidth, 9)) {
-                    graphics.drawString(this.font, place.name(), x - labelWidth / 2, y + 3, 0xFF343F3E, false);
+                    drawMapLabel(graphics, place.name(), x - labelWidth / 2, y + 3, markerNameColor(place,0xFF343F3E));
                 }
             }
         }
@@ -1914,8 +2064,13 @@ public class AtlasScreen extends Screen {
     }
 
     private void drawMapLabel(GuiGraphics g,String text,int x,int y,int color){
-        g.drawString(font,text,x-1,y,0xA6EEEDE1,false);g.drawString(font,text,x+1,y,0xA6EEEDE1,false);
-        g.drawString(font,text,x,y-1,0xA6EEEDE1,false);g.drawString(font,text,x,y+1,0xA6EEEDE1,false);
+        boolean reference = authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0;
+        if (reference && (color == 0xFF48514A || color == 0xFF343F3E)) color = AtlasMapChrome.TEXT;
+        if (reference && color == 0xFF8A7A66) color = AtlasMapChrome.BRASS;
+        int luminance = (color >> 16 & 255)*3 + (color >> 8 & 255)*6 + (color & 255);
+        int edge = luminance > 1250 ? 0xdd101a15 : 0xcceeeede;
+        g.drawString(font,text,x-1,y,edge,false);g.drawString(font,text,x+1,y,edge,false);
+        g.drawString(font,text,x,y-1,edge,false);g.drawString(font,text,x,y+1,edge,false);
         g.drawString(font,text,x,y,color,false);
     }
     private void renderPlayerArrow(GuiGraphics graphics) {
@@ -1936,20 +2091,31 @@ public class AtlasScreen extends Screen {
         AtlasUiTheme.panel(g,header.x(),header.y(),header.width(),header.height());
         String area=viewArea==null?"选择地图区域":viewArea.name();
         if (authorMode) {
-            g.drawString(font,trimToWidth("制图工作台 · " + area, width - 185),46,13,0xff343f3e,false);
-            var active = AtlasMapSession.active();
-            boolean currentWorld = minecraft.level != null && dimension.equals(minecraft.level.dimension().location());
-            String source = bench.sourceStatus(viewLayer == 0 && currentWorld && surfaceReference != null && surfaceReference.visibleAt(centerX, centerZ),
-                    journeyTiles, viewLayer == 0 && dimension.equals(Level.OVERWORLD.location()) && AtlasStorage.get(dimension).terrain().hasTile(
-                            Math.floorDiv((int)Math.floor(centerX),128), Math.floorDiv((int)Math.floor(centerZ),128)),
-                    active != null && active.dimension().equals(dimension) && active.layer() == viewLayer && AtlasPresentation.usable(active));
+            g.fill(9,7,28,26,0xffbf775a);
+            g.fill(10,8,27,25,0xff8f402f);
+            g.drawString(font,"圖",14,12,0xfffff1ce,false);
+            g.pose().pushPose();
+            g.pose().translate(34,11,0);
+            g.pose().scale(1.25f,1.25f,1f);
+            g.drawString(font,"作者工作台",0,0,AtlasMapChrome.TEXT,false);
+            g.pose().popPose();
+            if(width>420){
+                String activeTitle=publishArea()==null?"未选择大区域":publishArea().name();
+                g.drawString(font,trimToWidth(activeTitle,width-258),111,13,AtlasMapChrome.MUTED,false);
+            }
+            boolean currentWorld=minecraft.level!=null&&dimension.equals(minecraft.level.dimension().location());
+            String source=bench.sourceStatus(viewLayer,currentWorld);
             boolean drawing = tool == Tool.REGION || tool == Tool.ROAD;
             var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
-            String editing = drawing ? tool.label + " · 待提交 " + points.size() + " 个顶点" :
-                    vertexEditRegion != null ? "拖动边界顶点" : tool.label;
+            if(currentWorld&&viewLayer==0)
+                source+="   /   X "+(int)Math.floor(centerX)+"   Z "+(int)Math.floor(centerZ);
+            String editing = drawing ? tool.label+" · "+brushForCurrentTool().label+
+                    (brushIsDrag()?" · 右键拖动":" · "+points.size()+" 个顶点 · 右键加点") :
+                    vertexEditRegion!=null?"拖动顶点 · 点边插入 · Shift 点顶点删除":
+                    tool==Tool.SELECT?"左键选择 · 拖动画布 · 滚轮缩放":"右键放置 · "+(tool==Tool.AUTHOR_WAYPOINT&&npcBrush?"NPC":tool.label);
             AtlasUiTheme.panel(g,5,height-30,width-10,27);
-            g.drawString(font,trimToWidth(source,width-(drawing?140:62)),10,height-27,0xff435952,false);
-            g.drawString(font,trimToWidth(editing,width-(drawing?140:62)),10,height-15,0xff343f3e,false);
+            g.drawString(font,trimToWidth(source,width-(drawing?140:62)),10,height-26,AtlasMapChrome.BRASS,false);
+            g.drawString(font,trimToWidth(editing,width-(drawing?140:62)),10,height-15,AtlasMapChrome.MUTED,false);
             return;
         }
         String title=(authorMode?"作者工作台 · ":"图志 · ")+area;
@@ -2024,6 +2190,11 @@ public class AtlasScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
         if(revealing()){skipReveal();return true;}
+        if(benchPopup!=null&&benchPopup.contains(mouseX,mouseY)){
+            if(benchMenu==EditorWorkbench.Action.TREE){benchScroll-=(int)Math.signum(delta);arrangeUi();}
+            return true;
+        }
+        if(benchMenu==EditorWorkbench.Action.PUBLISH||benchMenu==EditorWorkbench.Action.MCP)return true;
         if(inDrawer(mouseX,mouseY)){drawerScroll-=(int)(delta*24);arrangeUi();return true;}
         if(uiFrame().header().contains(mouseX,mouseY))return true;
         double previous = pixelsPerBlock;
@@ -2046,12 +2217,23 @@ public class AtlasScreen extends Screen {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if(revealing()){skipReveal();return true;}
         mapDragAllowed=false;
+        if(benchPopup!=null&&benchPopup.contains(mouseX,mouseY)){
+            for(int i=buttons.size()-1;i>=0;i--){
+                var control=buttons.get(i);
+                if(control.popupControl&&control.hit(mouseX,mouseY)){control.action.run();break;}
+            }
+            return true;
+        }
+        if(benchMenu==EditorWorkbench.Action.PUBLISH||benchMenu==EditorWorkbench.Action.MCP){
+            closeBenchMenu();arrangeUi();return true;
+        }
         for (AtlasButton atlasButton : buttons) {
             if (atlasButton.hit(mouseX, mouseY)) {
                 atlasButton.action.run();
                 return true;
             }
         }
+        if(benchPopup!=null){closeBenchMenu();arrangeUi();return true;}
         if (insidePanels(mouseX, mouseY)) {
             return true;
         }
@@ -2136,7 +2318,7 @@ public class AtlasScreen extends Screen {
                     rebuildButtons();
                 }
                 case WAYPOINT -> addWaypoint(worldX, worldZ);
-                case AUTHOR_WAYPOINT -> addPlace(worldX, worldZ, "author_waypoint");
+                case AUTHOR_WAYPOINT -> addPlace(worldX, worldZ, npcBrush?AtlasPlace.TYPE_NPC:AtlasPlace.TYPE_MARKER);
                 case UNLOCK -> toggleRegionAt(worldX, worldZ);
                 case SELECT -> pickAt(mouseX, mouseY);
             }
@@ -2147,14 +2329,14 @@ public class AtlasScreen extends Screen {
 
     private boolean insidePanels(double mouseX,double mouseY) {
         var frame=uiFrame();
-        return frame.header().contains(mouseX,mouseY)||inDrawer(mouseX,mouseY)||(authorMode && mouseY >= height-30);
+        return frame.header().contains(mouseX,mouseY)||inDrawer(mouseX,mouseY)
+                ||benchPopup!=null&&benchPopup.contains(mouseX,mouseY)||(authorMode && mouseY >= height-30);
     }
 
     /** 图鉴魔杖要用的"最近选中的区域"。 */
     private static AtlasRegion lastSelectedRegion;
 
-    /** 旅行地图底片（作者画区域时的参考底图，只显示不写入）。 */
-    private boolean journeyUnderlay;
+    /** 原生实景参考（作者画区域时的参考底图，只显示不写入）。 */
 
     public static AtlasRegion lastSelectedRegion() {
         return lastSelectedRegion;
@@ -2170,36 +2352,23 @@ public class AtlasScreen extends Screen {
     }
 
     /** 点选：最近的元素成为选中项（不显示白色块，用墨色描边表示选中）。 */
+    private MarkerHits markerHits(double x,double y){
+        var hits=new MarkerHits(x,y);
+        for(var p:authorMode?AtlasContent.get().placesAt(dimension,viewLayer):PlayerMarkers.at(dimension,viewLayer))
+            if((authorMode||p.interactive())&&elementVisible(AtlasVisibility.Kind.PLACE,p.region(),p.x(),p.z()))
+                hits.add(p,null,false,Math.round(screenX(p.x())),Math.round(screenY(p.z())),16);
+        for(var p:AtlasStorage.get(dimension).waypoints())
+            if(p.layer()==viewLayer&&elementVisible(AtlasVisibility.Kind.WAYPOINT,null,p.x(),p.z()))
+                hits.add(null,p,false,Math.round(screenX(p.x())),Math.round(screenY(p.z())),16);
+        return hits;
+    }
     private void pickAt(double mouseX, double mouseY) {
-        selectedPlace = null;
-        selectedRoad = null;
-        selectedRegion = null;
-        selectedWaypoint = null;
-        double best = 14.0D;
-        for (AtlasPlace place : AtlasContent.get().placesAt(dimension, viewLayer)) {
-            if (!elementVisible(AtlasVisibility.Kind.PLACE, place.region(), place.x(), place.z())) {
-                continue;
-            }
-            if (!place.interactive() && !authorMode) {
-                continue;   // 纯装饰地点：玩家不可点选（作者仍可选中以便编辑）
-            }
-            double distance = Math.hypot(screenX(place.x()) - mouseX, screenY(place.z()) - mouseY);
-            if (distance <= best) {
-                best = distance;
-                selectedPlace = place;
-                selectedWaypoint = null;
-            }
-        }
-        for (AtlasWaypoint waypoint : AtlasStorage.get(dimension).waypoints()) {
-            if (waypoint.layer() != viewLayer || !elementVisible(AtlasVisibility.Kind.WAYPOINT, null, waypoint.x(), waypoint.z())) {
-                continue;
-            }
-            double distance = Math.hypot(screenX(waypoint.x()) - mouseX, screenY(waypoint.z()) - mouseY);
-            if (distance <= best) {
-                best = distance;
-                selectedWaypoint = waypoint;
-                selectedPlace = null;
-            }
+        var hits=markerHits(mouseX,mouseY);
+        var pick=hits.choose(selectedPlace,selectedWaypoint,false);
+        clearSelection();
+        if(pick!=null){
+            selectedPlace=pick.place();selectedWaypoint=pick.pin();
+            if(hits.size()>1)message("重叠 "+hits.size()+" 个路标 · 再点切换");
         }
         if (selectedPlace == null && selectedWaypoint == null) {
             // 节点优先于道路（命中半径 10）：玩家侧默认不可选（节点是作者的编辑辅助）
@@ -2252,7 +2421,7 @@ public class AtlasScreen extends Screen {
             }
             double worldX = MapViewport.unproject(mouseX, centerX, width, pixelsPerBlock);
             double worldZ = MapViewport.unproject(mouseY, centerZ, height, pixelsPerBlock);
-            AtlasRegion region = AtlasContent.get().regionAt(dimension, viewLayer, worldX, worldZ);
+            AtlasRegion region = AtlasContent.get().regionInnermostAt(dimension, viewLayer, worldX, worldZ);
             if (region != null) {
                 selectedRegion = region;
                 setLastSelectedRegion(region);
@@ -2299,7 +2468,7 @@ public class AtlasScreen extends Screen {
             if (viewArea != null && viewArea.id().equals(target.id())) {
                 viewArea = null;                 // 删掉正在查看的大区域：不再用它钳制视图
             }
-            expandedAreas.remove(target.id());
+            collapsedBenchRegions.remove(target.id());
             refreshViewArea();
         } else if (selectedWaypoint != null) {
             AtlasStorage.get(dimension).removeWaypoint(selectedWaypoint);
@@ -2349,7 +2518,7 @@ public class AtlasScreen extends Screen {
     }
 
     /** 可放置的素材（对应 textures/atlas/marker/<icon>.png）。 */
-    private static final List<String> PLACEABLE_ICONS = List.of(
+    static final List<String> PLACEABLE_ICONS = List.of("npc",
             "town", "village", "camp", "tower", "ruin", "shop", "quest", "danger",
             "portal", "pin", "flag", "tree", "forest", "mountain", "bridge", "gate");
 
@@ -2363,7 +2532,8 @@ public class AtlasScreen extends Screen {
         final ResourceLocation icon;
         final Runnable action;
         boolean selected;
-        boolean visible=true;
+        boolean visible=true, popupControl, primary;
+        java.util.function.BooleanSupplier enabled=()->true;
         final UiSection section=buildingSection;
         final int sourceX,sourceY,sourceW,sourceH;
 
@@ -2382,37 +2552,11 @@ public class AtlasScreen extends Screen {
         }
 
         boolean hit(double mouseX, double mouseY) {
-            return visible && mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
+            return visible && enabled.getAsBoolean() && mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
         }
     }
 
-    // ---------------------------------------------------------------- 新版面板
-    // 布局：右上角＝显示控制（层/维度/缩放，所有玩家可见）
-    //       底部＝功能面板（玩家只有「路标」页；作者另有 放置/编辑/区域）
-
-    private static final int DISPLAY_PANEL_W = 150;
-    private static final int DISPLAY_PANEL_H = 72;
-    private static final int BOTTOM_PANEL_W = 340;
-    private static final int BOTTOM_PANEL_H = 96;
-    private static final int MAX_WAYPOINT_ROWS = 2000;
-    private static final int MAX_AREA_ROWS = 2000;
-    private static final int SELECTION_WINDOW_W = 360;
-    private static final int SELECTION_WINDOW_H = 96;
-
-    /** 当前"大区域"（地图可移动范围 / 可切换单位）。 */
     private AtlasRegion viewArea;
-    /** 右上"区域"小节是否展开。 */
-    private boolean regionPanelOpen;
-    /** 右上"路标"小节是否展开。 */
-    private boolean waypointPanelOpen;
-    /** 左上角"设置"面板是否展开（作者地图魔杖）。 */
-    private boolean settingsPanelOpen;
-
-    /** 底部面板内容区起点（笔刷按钮要用）。 */
-    private int panelContentY;
-
-    /** 正在做顶点编辑的区域 / 正在拖动的顶点下标与临时轮廓。 */
-    /** 正在调整映像图的区域（拖动=移动；Shift+滚轮=缩放）。 */
     private AtlasRegion imageAdjustRegion;
 
     /** 删除区域二次确认（有子区域时）。 */
@@ -2431,51 +2575,6 @@ public class AtlasScreen extends Screen {
     private final List<double[]> brushTrail = new ArrayList<>();
 
     /** 可滚动列表的滚动位置（键：palette / road / region）——元素多了也能翻。 */
-    private final Map<String, Integer> listScroll = new HashMap<>();
-
-    private int scrollOf(String key) {
-        return listScroll.getOrDefault(key, 0);
-    }
-
-    private void scrollBy(String key, int delta, int max) {
-        int next = Math.max(0, Math.min(Math.max(0, max), scrollOf(key) + delta));
-        listScroll.put(key, next);
-        rebuildButtons();
-    }
-
-    /** 鼠标是否悬停在某个可滚动列表上（用于把滚轮给列表而不是缩放）。 */
-    private String scrollableListAt(double mouseX, double mouseY) {
-        if (!authorMode) {
-            return null;
-        }
-        int panelY = this.height - MARGIN - bottomPanelHeight();
-        int contentY = panelY + 28;
-        panelContentY = contentY;
-        switch (page) {
-            case PLACE -> {
-                if (mouseX >= MARGIN + 6 && mouseX <= MARGIN + 180
-                        && mouseY >= contentY - 2 && mouseY <= contentY + 44) {
-                    return "palette";
-                }
-            }
-            case ROAD -> {
-                if (mouseX >= MARGIN + 6 && mouseX <= MARGIN + 334
-                        && mouseY >= contentY - 2 && mouseY <= contentY + 62) {
-                    return "road";
-                }
-            }
-            case REGION -> {
-                if (mouseX >= MARGIN + 6 && mouseX <= MARGIN + 334
-                        && mouseY >= contentY - 2 && mouseY <= contentY + 77) {
-                    return "region";
-                }
-            }
-            default -> {
-            }
-        }
-        return null;
-    }
-
     /** 本帧剩余 blit 预算（防止路网一多就掉帧）。 */
     private int blitBudget;
     private static final int BLIT_BUDGET_PER_FRAME = 6000;
@@ -2484,82 +2583,6 @@ public class AtlasScreen extends Screen {
     private int lodCacheRevision = Integer.MIN_VALUE;
     private int lodCacheZoomBucket = Integer.MIN_VALUE;
     /** 底部分页面板当前页（放置 / 路网 / 区域）。 */
-    private PanelPage page = PanelPage.PLACE;
-
-    /** 当前维度里已解锁的大区域。 */
-    private List<AtlasRegion> visibleAreas() {
-        List<AtlasRegion> result = new ArrayList<>();
-        for (AtlasRegion area : AtlasContent.get().mapAreas(dimension)) {
-            if (AtlasUnlocks.isVisible(area.id())) {
-                result.add(area);
-            }
-        }
-        return result;
-    }
-
-    /** 树形区域列表的展开状态（按区域 id）。 */
-    private final java.util.Set<String> expandedAreas = new java.util.HashSet<>();
-
-    /** 树形区域列表的一行。 */
-    private record AreaRow(AtlasRegion region, int depth, boolean hasChildren, boolean expanded) {
-    }
-
-    /** 大区域为树根、子区域按层级缩进的树形行（点击父行可展开/收起）。 */
-    private List<AreaRow> areaRows() {
-        List<AreaRow> rows = new ArrayList<>();
-        for (AtlasRegion area : treeRoots()) {
-            List<AtlasRegion> children = AtlasContent.get().childrenOf(area.id());
-            boolean expanded = expandedAreas.contains(area.id());
-            rows.add(new AreaRow(area, 0, !children.isEmpty(), expanded));
-            if (expanded) {
-                for (AtlasRegion child : children) {
-                    // 作者要看到并管理未解锁的子区域；玩家只看到已解锁的
-                    if (authorMode || AtlasUnlocks.isVisible(child.id())) {
-                        rows.add(new AreaRow(child, 1, false, false));
-                    }
-                }
-            }
-        }
-        return rows;
-    }
-
-    /** 树根：作者看到所有顶层区域（含未解锁），玩家只看到已解锁的大区域。 */
-    private List<AtlasRegion> treeRoots() {
-        if (authorMode) {
-            List<AtlasRegion> result = new ArrayList<>();
-            for (AtlasRegion region : AtlasReadView.regions(MapAudience.EDITOR, dimension, viewLayer)) {
-                if (!region.isChild()) {
-                    result.add(region);
-                }
-            }
-            return result;
-        }
-        return visibleAreas();
-    }
-
-    /** 右上"区域"小节的位置（排在路标面板下面）。 */
-    private int regionPanelY() {
-        return MARGIN + DISPLAY_PANEL_H + 4 + waypointPanelHeight() + 4;
-    }
-
-    private int waypointPanelHeight() {
-        if (!waypointPanelOpen) {
-            return 18;
-        }
-        int rows = Math.min(MAX_WAYPOINT_ROWS,
-                Math.max(1, AtlasStorage.get(dimension).waypoints().size()));
-        return 22 + rows * 15 + (authorMode && selectedWaypoint != null ? 20 : 0);
-    }
-
-    private int regionPanelHeight() {
-        if (!regionPanelOpen) {
-            return 18;
-        }
-        int rows = Math.max(1, Math.min(MAX_AREA_ROWS, areaRows().size()));
-        return 22 + rows * 15;   // 只留"区域"标题 + 列表行（下方描述已按需求去掉）
-    }
-
-    /** 选一个中心点：统一入口 + 钳制（P0：所有 centerX/centerZ 写入都要走这里）。 */
     private void setCenter(double x, double z) {
         centerX = x;
         centerZ = z;
@@ -2576,7 +2599,7 @@ public class AtlasScreen extends Screen {
         if (!area.dimension().equals(client.level.dimension().location())) {
             return;
         }
-        if (viewLayer != area.layer()) {
+        if (!authorMode && viewLayer != area.layer()) {
             viewLayer = area.layer();
         }
         clampZoom();
@@ -2696,36 +2719,8 @@ public class AtlasScreen extends Screen {
         }
     }
 
-    private int bottomPanelHeight() {
-        if (!authorMode) {
-            return 0;
-        }
-        return switch (page) {
-            case PLACE -> 164;
-            case ROAD -> 160;
-            case REGION -> 166;
-        };
-    }
-
-    /** 底部操作台的分页：放置素材 / 路网 / 区域树。 */
-    private enum PanelPage {
-        PLACE("放置"), ROAD("路网"), REGION("区域");
-
-        final String label;
-
-        PanelPage(String label) {
-            this.label = label;
-        }
-    }
-
-    private PanelPage[] visiblePages() {
-        // 底部面板只给作者；元素编辑统一走"选中后的信息窗"
-        return authorMode
-                ? new PanelPage[]{PanelPage.PLACE, PanelPage.ROAD}
-                : new PanelPage[]{};
-    }
-
     private String trimToWidth(String text, int maxWidth) {
+        if(maxWidth<=0)return "";
         if (this.font.width(text) <= maxWidth) {
             return text;
         }
@@ -2738,572 +2733,103 @@ public class AtlasScreen extends Screen {
 
     /** 选中项一致性：避免"节点选中但线路引用失效"这类组合导致渲染/回调出问题。 */
     /** 设置面板里的一个开关按钮（选中态表示"开"）。 */
-    private void addToggle(int x, int y, String label, boolean state, Runnable action) {
-        AtlasButton button = new AtlasButton(x, y, 152, 16, label + "：" + (state ? "开" : "关"), null, () -> {
-            action.run();
-            rebuildButtons();
-        });
-        button.selected = state;
-        buttons.add(button);
-    }
-
-    /** 左上角设置面板的背景（按钮在上面，见 rebuildButtons）。 */
-    private void renderSettingsPanel(GuiGraphics graphics) {
-        if (!authorMode || !settingsPanelOpen) {
-            return;
-        }
-        drawNineSlice(graphics, UI_FRAME, MARGIN, MARGIN + 16, 160, 16 + 6 * 18 + 4, 8);
-        graphics.drawString(this.font, "全局设置（保存于 biyi_atlas/settings.json）",
-                MARGIN + 6, MARGIN + 20, 0xFF586561, false);
-    }
-
     private void normalizeSelection() {        if (selectedNode != null && selectedRoad == null) {
             selectedNode = null;
         }
     }
     private void rebuildButtons() {
-        buildingSection=UiSection.WORKFLOW;
-        regionPanelOpen=true;waypointPanelOpen=true;
-        settingsPanelOpen=drawerOpen&&drawerSection==UiSection.SETTINGS;
-        // 作者的区域工作流置于画布顶部，不再埋在底部多页列表中。
         normalizeSelection();
         buttons.clear();
-        PanelPage[] pages = visiblePages();
-        boolean pageVisible = false;
-        for (PanelPage candidate : pages) {
-            if (candidate == page) {
-                pageVisible = true;
+        if(this instanceof EditorAtlasScreen editor){
+            editor.rememberView(dimension);
+            if(drawerOpen){
+                buildingSection=drawerSection;
+                switch(drawerSection){
+                    case TOOLS -> addIconPalette();
+                    case VIEW -> addViewControls();
+                    case WORKFLOW -> addRoadControls();
+                    case SETTINGS -> addRuleControls();
+                    default -> {}
+                }
             }
         }
-        if (pages.length > 0 && !pageVisible) {
-            page = pages[0];
-        }
+        addSelectionButtons();
+        arrangeUi();
+    }
 
-        // ---------- 右上角：显示控制 ----------
-        int dispX = this.width - MARGIN - DISPLAY_PANEL_W;
-        if (this instanceof EditorAtlasScreen editor) {
-            editor.rememberView(dimension, viewLayer);
-            java.util.function.Consumer<Object> selectObject = target -> {
-                        clearSelection();
-                        if (target instanceof AtlasRegion r) { selectedRegion = r; setLastSelectedRegion(r); }
-                        else if (target instanceof AtlasPlace p) selectedPlace = p;
-                        else if (target instanceof AtlasRoad r) selectedRoad = r;
-                        else if (target instanceof AtlasWaypoint w) selectedWaypoint = w;
-                        drawerSection = UiSection.INSPECTOR;
-                        drawerOpen = true;
-                        drawerScroll = 0;
-                        rebuildButtons();
-            };
-            buildingSection = UiSection.REGIONS;
-            int rowY = 0;
-            if (editor.canResume()) for (var row : EditorObjectTree.rows(dimension, viewLayer)) {
-                buttons.add(new AtlasButton(0, rowY++, 110, 18, row.label(), null, () -> selectObject.accept(row.target())));
-            }
-            buildingSection = UiSection.WORKFLOW;
-            buttons.add(new AtlasButton(0,0,90,18,"工程设置",null,()->openDrawer(UiSection.SETTINGS)));
-            buttons.add(new AtlasButton(0,1,90,18,"镜头与楼层",null,()->openDrawer(UiSection.VIEW)));
-            buttons.add(new AtlasButton(0,2,90,18,"私人路标",null,()->openDrawer(UiSection.WAYPOINT)));
-        }
-        if(authorMode){
-            int barY=MARGIN+58;
-            buttons.add(toolButton(MARGIN + 8, barY, 76, "画区域", Tool.REGION));
-            buttons.add(new AtlasButton(MARGIN+76,barY,64,16,"设地图范围",null,()->{
-                if(selectedRegion==null){message("先选择要作为地图范围的区域");return;}
-                if(!selectedRegion.mapArea())toggleRegionMapArea(selectedRegion.id());
-                message("该区域已作为玩家地图范围");rebuildButtons();
-            }));
-            buttons.add(new AtlasButton(MARGIN+144,barY,64,16,"发布底图",null,()->{
-                message(selectedRegion==null?"先选择一个地图范围区域":AtlasMapSession.publish(selectedRegion.id()));
-            }));
-            buttons.add(new AtlasButton(MARGIN+8,barY+20,96,16,"一键加载区域",null,()->{
-                message(selectedRegion==null?"先选择地图范围区域":AtlasMapSession.prepare(selectedRegion.id()));
-            }));
-            buttons.add(new AtlasButton(MARGIN+108,barY+20,64,16,"暂停准备",null,()->com.biyi.atlas.net.AreaTerrainMessage.cancelPrepare()));
-            buttons.add(new AtlasButton(MARGIN+212,barY,64,16,"玩家预览",null,()->{
-                if(selectedRegion!=null&&selectedRegion.mapArea()&&AtlasUnlocks.isVisible(selectedRegion.id()))AtlasMapSession.select(selectedRegion);
-                if (this instanceof EditorAtlasScreen editor) editor.openPreview(this, dimension, viewLayer);
-                else open();
-            }));
-        }
-        if(authorMode){
-            buttons.add(new AtlasButton(MARGIN+280,MARGIN+58,108,16,"导出完整地图工程",null,()->{
-                ClientEvents.uploadContent();minecraft.player.connection.sendCommand("biyi_atlas project export shared");
-                message("导出到 biyi_atlas/projects/shared.biyi.zip；导入会备份旧工程");
-            }));
-        }
-        buildingSection=UiSection.VIEW;
-        int row1 = MARGIN + 8;
-        int row2 = row1 + 20;
-        int row3 = row2 + 20;
-        int col1 = dispX + 68;
-        int col2 = dispX + 94;
-        buttons.add(new AtlasButton(col1, row1, 22, 16, "▲", null, () -> changeViewLayer(1)));
-        buttons.add(new AtlasButton(col2, row1, 22, 16, "▼", null, () -> changeViewLayer(-1)));
-        buttons.add(new AtlasButton(col1, row2, 22, 16, "◀", null, () -> {
-            cycleDimension(-1);
-            rebuildButtons();
-        }));
-        buttons.add(new AtlasButton(col2, row2, 22, 16, "▶", null, () -> {
-            cycleDimension(1);
-            rebuildButtons();
-        }));
-        buttons.add(new AtlasButton(col1, row3, 22, 16, "－", null, () -> setZoom(pixelsPerBlock / 1.25D)));
-        buttons.add(new AtlasButton(col2, row3, 22, 16, "＋", null, () -> setZoom(pixelsPerBlock * 1.25D)));
-        buttons.add(new AtlasButton(col1,row3+20,130,20,"展示成品图："+(AtlasPresentation.enabled()?"优先":"关闭"),null,()->{AtlasPresentation.toggle();rebuildButtons();}));
+    private void drawerAction(String label,Runnable action){
+        buttons.add(new AtlasButton(0,buttons.size(),uiFrame().drawer().width()-20,18,label,null,action));
+    }
 
-        buildingSection=UiSection.WAYPOINT;
-        // ---------- 右上角（显示面板下方）：路标信息面板，默认折叠 ----------
-        int wpY = MARGIN + DISPLAY_PANEL_H + 4;
-        buttons.add(new AtlasButton(dispX + 2, wpY + 2, DISPLAY_PANEL_W - 6, 14,
-                waypointPanelOpen ? "路标 ▼" : "路标 ▶", null, () -> {
-            waypointPanelOpen = !waypointPanelOpen;
-            rebuildButtons();
-        }));
-        if (waypointPanelOpen) {
-            List<AtlasWaypoint> waypoints = AtlasStorage.get(dimension).sortedWaypoints();
-            int rowY = wpY + 18;
-            int shown = 0;
-            for (AtlasWaypoint waypoint : waypoints) {
-                if (waypoint.layer() != viewLayer) {
-                    continue;
-                }
-                // 路标也要走单一可见性判据（否则"锁区里的路标仍出现在列表里"）
-                if (!elementVisible(AtlasVisibility.Kind.WAYPOINT, null, waypoint.x(), waypoint.z())) {
-                    continue;
-                }
-                if (shown++ >= MAX_WAYPOINT_ROWS) {
-                    break;
-                }
-                final AtlasWaypoint target = waypoint;
-                boolean pinned = AtlasStorage.get(dimension).isPinned(waypoint);
-                AtlasButton row = new AtlasButton(dispX + 2, rowY, DISPLAY_PANEL_W - 26, 14,
-                        (pinned ? "★ " : "") + waypoint.name(), null, () -> {
-                    selectedWaypoint = target;
-                    clearSelectionExcept(target);
-                    setCenter(target.x(), target.z());
-                    message("已定位：" + target.name());
-                    rebuildButtons();
-                });
-                row.selected = waypoint.equals(selectedWaypoint);
-                buttons.add(row);
-                buttons.add(new AtlasButton(dispX + DISPLAY_PANEL_W - 22, rowY, 18, 14,
-                        pinned ? "★" : "☆", null, () -> {
-                    AtlasStorage.get(dimension).togglePin(target);
-                    AtlasStorage.markDirty();
-                    AtlasStorage.flush();
-                    rebuildButtons();
-                }));
-                rowY += 15;
-            }
-            if (waypoints.isEmpty()) {
-                rowY += 14;
-            }
-            if (authorMode && selectedWaypoint != null) {
-                final AtlasWaypoint target = selectedWaypoint;
-                buttons.add(new AtlasButton(dispX + 2, rowY + 2, 70, 16, "传送", null, () -> teleportTo(target)));
-                buttons.add(new AtlasButton(dispX + 76, rowY + 2, 70, 16, "编辑信息", null,
-                        this::openEditForSelection));
-            }
-        }
-
-        buildingSection=UiSection.REGIONS;
-        // ---------- 右上：区域小节（已解锁的大区域，点选切换可移动范围） ----------
-        int areaY = regionPanelY();
-        buttons.add(new AtlasButton(dispX + 2, areaY + 2, DISPLAY_PANEL_W - 6, 14,
-                regionPanelOpen ? "区域 ▼" : "区域 ▶", null, () -> {
-            regionPanelOpen = !regionPanelOpen;
-            rebuildButtons();
-        }));
-        if (regionPanelOpen && !authorMode) {
-            // 玩家侧：只列**已解锁的大区域**（视野单位切换器）；作者侧保留树（含子区域）
-            List<AreaRow> rows = new ArrayList<>();
-            if (authorMode) {
-                rows.addAll(areaRows());
-            } else {
-                for (AtlasRegion area : visibleAreas()) {
-                    rows.add(new AreaRow(area, 0, false, false));
-                }
-            }
-            int rowY = areaY + 18;
-            int shown = 0;
-            for (AreaRow row : rows) {
-                if (!authorMode && shown++ >= MAX_AREA_ROWS) {
-                    break;
-                }
-                final AtlasRegion target = row.region();
-                boolean current = viewArea != null && viewArea.id().equals(target.id());
-                String prefix = row.depth() == 0
-                        ? (row.hasChildren() ? (row.expanded() ? "▾ " : "▸ ") : "○ ")
-                        : "   └ ";
-                String label = prefix + target.name();
-                AtlasButton button = new AtlasButton(dispX + 2 + row.depth() * 10, rowY,
-                        DISPLAY_PANEL_W - 6 - row.depth() * 10, 14, label, null, () -> {
-                    if(authorMode){
-                        selectedRegion=target;clearSelectionExcept(target);setLastSelectedRegion(target);
-                        drawerSection = UiSection.INSPECTOR; drawerScroll = 0;
-                    }
-                    if (row.depth() == 0 && row.hasChildren()) {
-                        if (expandedAreas.contains(target.id())) {
-                            expandedAreas.remove(target.id());
-                        } else {
-                            expandedAreas.add(target.id());
-                        }
-                    }
-                    switchViewArea(target);
-                });
-                button.selected = current;
-                buttons.add(button);
-                rowY += 15;
-            }
-            if (rows.isEmpty()) {
-                rowY += 14;
-            }
-            // 这个模块是"给玩家看的区域信息"：不在这里放任何作者管理按钮
-            // （解锁 / 许可证 / 树管理都在底部「区域」页）
-        }
-
-        buildingSection=UiSection.TOOLS;
-        // ---------- 底部：功能面板 ----------
-        int panelX = MARGIN;
-        int panelY = this.height - MARGIN - bottomPanelHeight();
-        int tabX = panelX + 8;
-        int tabY = panelY + 6;
-        for (PanelPage candidate : pages) {
-            AtlasButton tab = new AtlasButton(tabX, tabY, 74, 16, candidate.label, null, () -> {
-                page = candidate;
+    private void addIconPalette(){
+        drawerAction("导入地标图标",()->minecraft.setScreen(new AtlasImagePickerScreen(this)));
+        var icons=new java.util.LinkedHashSet<>(PLACEABLE_ICONS);
+        icons.addAll(CustomIcons.names());
+        for(String icon:icons){
+            var button=new AtlasButton(0,buttons.size(),22,20,icon,iconTexture(icon),()->{
+                brushIcon=icon;
+                tool=Tool.PLACE;
+                editLayer=viewLayer;
+                drawerOpen=false;
                 rebuildButtons();
             });
-            tab.selected = page == candidate;
-            buttons.add(tab);
-            tabX += 78;
+            button.selected=tool==Tool.PLACE&&icon.equals(brushIcon);
+            buttons.add(button);
         }
-        int contentY = panelY + 28;
-        panelContentY = contentY;
+    }
 
-        buildingSection=UiSection.SETTINGS;
-        // ---------- 左上角：全局设置（仅作者地图魔杖） ----------
-        if (authorMode) {
-            buttons.add(new AtlasButton(MARGIN, MARGIN, 56, 14,
-                    settingsPanelOpen ? "设置 ▼" : "设置 ▶", null, () -> {
-                settingsPanelOpen = !settingsPanelOpen;
-                rebuildButtons();
-            }));
-            if (settingsPanelOpen) {
-                int sx = MARGIN + 4;
-                int sy = MARGIN + 20;
-                addToggle(sx, sy, "战争迷雾贴图", AtlasSettings.fogEnabled(), () -> {
-                    AtlasSettings.toggleFog();
-                    message("战争迷雾贴图：" + (AtlasSettings.fogEnabled() ? "开" : "关"));
-                });
-                addToggle(sx, sy + 18, "未解锁封锁道路", AtlasSettings.lockRoads(), () -> {
-                    AtlasSettings.toggleLockRoads();
-                    message("未解锁封锁道路：" + (AtlasSettings.lockRoads() ? "开" : "关"));
-                });
-                addToggle(sx, sy + 36, "未解锁封锁路标", AtlasSettings.lockWaypoints(), () -> {
-                    AtlasSettings.toggleLockWaypoints();
-                    message("未解锁封锁路标：" + (AtlasSettings.lockWaypoints() ? "开" : "关"));
-                });
-                addToggle(sx, sy + 54, "未解锁封锁地点", AtlasSettings.lockPlaces(), () -> {
-                    AtlasSettings.toggleLockPlaces();
-                    message("未解锁封锁地点：" + (AtlasSettings.lockPlaces() ? "开" : "关"));
-                });
-                addToggle(sx, sy + 90, "道路节点给玩家看", AtlasSettings.showNodesToPlayers(), () -> {
-                    AtlasSettings.toggleShowNodesToPlayers();
-                    message("道路节点给玩家看：" + (AtlasSettings.showNodesToPlayers() ? "开" : "关"));
-                    rebuildButtons();
-                });
-                buttons.add(new AtlasButton(sx,sy+108,152,20,"子区域锁定隐藏："+(AtlasContent.get().allChildLocksContent()?"开":"关"),null,()->{
-                    boolean next=!AtlasContent.get().allChildLocksContent();
-                    int changed=AtlasContent.get().setChildLocksContent(next);
-                    AtlasContent.get().saveAuthored();
-                    message("已更新 "+changed+" 个子区域的锁定显示规则");rebuildButtons();
-                }));
-            }
-        }
+    private void addViewControls(){
+        drawerAction("定位到我",this::centerOnPlayer);
+        drawerAction("上一维度",()->{cycleDimension(-1);rebuildButtons();});
+        drawerAction("下一维度",()->{cycleDimension(1);rebuildButtons();});
+        drawerAction("上一层",()->changeViewLayer(1));
+        drawerAction("下一层",()->changeViewLayer(-1));
+    }
 
-        buildingSection=UiSection.TOOLS;
-        if (pages.length == 0) {
-            // 玩家没有底部作者面板，只有"选中元素信息窗"
-            addSelectionButtons();
-            if (this instanceof EditorAtlasScreen editor) {
-            buildingSection = UiSection.SETTINGS;
-            buttons.add(new AtlasButton(0, 0, 110, 18, "作者权限与服务", null,
-                    () -> minecraft.setScreen(new EditorServiceScreen(editor))));
+    private void addRoadControls(){
+        drawerAction("沿途记录 · R 结束",()->{AtlasRoadRecorder.start();minecraft.setScreen(null);});
+        drawerAction("检查道路",()->{
+            var issues=AtlasContent.get().checkRoads(dimension,viewLayer);
+            message(issues.isEmpty()?"道路检查通过":issues.size()+" 项 · "+issues.get(0));
+        });
+        drawerAction("缝合端点 · 2 格",()->{
+            int n=AtlasContent.get().stitchCloseNodes(dimension,viewLayer,2.0D);
+            if(n>0)AtlasContent.get().saveAuthored();
+            message("缝合 "+n+" 处端点");rebuildButtons();
+        });
+        drawerAction("生成交叉岔口",()->{
+            int n=com.biyi.atlas.map.RoadGeometry.generateJunctions(dimension,viewLayer,2.0D);
+            message("新增 "+n+" 处岔口");rebuildButtons();
+        });
+        drawerAction("吸附端点 · 3 格",()->{
+            int n=com.biyi.atlas.map.RoadGeometry.snapEndpoints(dimension,viewLayer,3.0D);
+            message("吸附 "+n+" 处端点");rebuildButtons();
+        });
+        drawerAction("简化折线 · 0.5 格",()->{
+            int n=com.biyi.atlas.map.RoadGeometry.simplifyAll(dimension,viewLayer,.5D);
+            message("移除 "+n+" 个顶点");rebuildButtons();
+        });
+        for(var road:AtlasContent.get().roadsAt(dimension,viewLayer)){
+            if(road.points().isEmpty())continue;
+            drawerAction(road.name()+" · "+road.points().size()+" 点",()->{
+                clearSelection();selectedRoad=road;tool=Tool.SELECT;
+                var point=road.points().get(0);
+                setCenter(point[0],point[1]);drawerSection=UiSection.INSPECTOR;drawerScroll=0;rebuildButtons();
+            });
         }
-        arrangeUi();
-            return;
-        }
-        switch (page) {
-            case PLACE -> {
-                // 素材：预设 + 自定义图标（每行 8 个，最多 16 个）
-                List<String> paletteNames = new ArrayList<>(PLACEABLE_ICONS);
-                for (String custom : CustomIcons.names()) {
-                    paletteNames.add(custom);
-                }
-                int paletteRow = 0;
-                for (int i = paletteRow * 8; i < paletteNames.size(); i++) {
-                    String icon = paletteNames.get(i);
-                    int slot = i - paletteRow * 8;
-                    AtlasButton button = new AtlasButton(panelX + 8 + (slot % 8) * 21,
-                            contentY + (slot / 8) * 21, 20, 20, icon, iconTexture(icon), () -> {
-                        brushIcon = icon;
-                        tool = Tool.PLACE;
-                        message("已选素材 " + icon + "，点地图放置");
-                        rebuildButtons();
-                    });
-                    button.selected = tool == Tool.PLACE && icon.equals(brushIcon);
-                    buttons.add(button);
-                }
-                buttons.add(toolButton(panelX + 182, contentY, 76, "选择", Tool.SELECT));
-                buttons.add(toolButton(panelX + 262, contentY, 70, "画道路", Tool.ROAD));
-                buttons.add(toolButton(panelX + 182, contentY + 20, 76, "作者路标", Tool.AUTHOR_WAYPOINT));
-                buttons.add(toolButton(panelX + 262, contentY + 20, 70, "放传送点", Tool.TELEPORT));
-                // 导入与参考（不再有"生成俯视图"，解锁相关也不属于"放置"范畴）
-                buttons.add(new AtlasButton(panelX + 8, contentY + 48, 118, 16, "选标记图…", null, () -> {
-                    if (minecraft != null) {
-                        minecraft.setScreen(new AtlasImagePickerScreen(this,
-                                AtlasImagePickerScreen.Purpose.MARKER_ICON));
-                    }
-                }));
-                buttons.add(new AtlasButton(panelX + 8, contentY + 68, 118, 16, "扫描附近NPC", null, () -> {
-                    message(NpcScanner.scan(128));
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 130, contentY + 68, 202, 16,
-                        "旅行图叠加：" + (journeyUnderlay ? "开" : "关") + "（" + JourneyMapImport.layer() + "）",
-                        null, () -> {
-                    journeyUnderlay = !journeyUnderlay;
-                    if (journeyUnderlay && JourneyMapImport.layer().equals("day")) {
-                        message("已叠加旅行图；缺片处沿用原生实景。");
-                    } else if (journeyUnderlay && JourneyMapImport.currentLayerDir() == null) {
-                        message("找不到旅行地图数据：" + JourneyMapImport.diagnostic());
-                    } else {
-                        message("旅行图底片：" + (journeyUnderlay ? "开（画区域时可参考）" : "关"));
-                    }
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 8, contentY + 88, 118, 16, "换底片图层", null, () -> {
-                    JourneyMapImport.cycleLayer();
-                    message("底片图层：" + JourneyMapImport.layer());
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 130, contentY + 88, 202, 16, "移除最近导入的标记图", null, () -> {
-                    message(CustomIcons.removeLast());
-                    rebuildButtons();
-                }));
-                // 笔刷：区域圆形/矩形、道路直线/手绘（右键按下拖拽成形，松手生成）
-                if (tool == Tool.REGION) {
-                    buttons.add(brushButton(panelX + 8, 76, Brush.POLY, true));
-                    buttons.add(brushButton(panelX + 88, 76, Brush.FREEHAND, true));
-                    buttons.add(brushButton(panelX + 168, 76, Brush.CIRCLE, true));
-                    buttons.add(brushButton(panelX + 248, 84, Brush.RECT, true));
-                } else if (tool == Tool.ROAD) {
-                    buttons.add(brushButton(panelX + 8, 106, Brush.POLY, false));
-                    buttons.add(brushButton(panelX + 118, 106, Brush.FREEHAND, false));
-                    buttons.add(brushButton(panelX + 228, 104, Brush.LINE, false));
-                } else {
-                    buttons.add(new AtlasButton(panelX + 8, contentY + 108, 324, 16,
-                            "笔刷：选「画区域」或「画道路」后可切换圆形/矩形/直线/手绘", null, () -> {
-                        message("笔刷：先选「画区域」（圆形/矩形/手绘）或「画道路」（直线/手绘）");
-                    }));
-                }
-            }
-            case ROAD -> {
-                // 路网：按数据结构列出所有路（点击＝选中并居中）
-                List<AtlasRoad> roadList = AtlasContent.get().roadsAt(dimension, viewLayer);
-                int roadRowY = contentY;
-                int roadShown = 0;
-                int roadStart = scrollOf("road");
-                for (int roadIndex = roadStart;
-                        roadIndex < roadList.size() && roadIndex < roadStart + 4; roadIndex++) {
-                    AtlasRoad road = roadList.get(roadIndex);
-                    if (roadShown++ >= 4) {
-                        break;
-                    }
-                    final AtlasRoad target = road;
-                    String label = road.name()
-                            + " · 顶点 " + road.points().size()
-                            + " · 节点 " + road.nodes().size()
-                            + (road.branchOf().isEmpty() ? "" : " · 支线←" + road.branchOf())
-                            + (road.region().isEmpty() ? "" : " · " + road.region());
-                    AtlasButton button = new AtlasButton(panelX + 8, roadRowY, 324, 15,
-                            trimToWidth(label, 308), null, () -> {
-                        selectedRoad = target;
-                        clearSelectionExcept(target);
-                        if (!target.points().isEmpty()) {
-                            double[] middle = target.points().get(target.points().size() / 2);
-                            setCenter(middle[0], middle[1]);
-                        }
-                        rebuildButtons();
-                        message("已选中线路：" + target.name() + "（节点 " + target.nodes().size() + "）");
-                    });
-                    button.selected = target.equals(selectedRoad);
-                    buttons.add(button);
-                    roadRowY += 15;
-                }
-                if (roadList.isEmpty()) {
-                    roadRowY += 15;
-                }
-                buttons.add(new AtlasButton(panelX + 312, contentY, 20, 14, "上一条", null, () -> scrollBy("road", -1, Math.max(0,roadList.size()-4))));
-                buttons.add(new AtlasButton(panelX + 312, contentY + 15, 20, 14, "下一条", null, () -> scrollBy("road", 1, Math.max(0,roadList.size()-4))));
-                buttons.add(new AtlasButton(panelX + 8, contentY + 66, 158, 16, "记录新路（R 结束）", null, () -> {
-                    AtlasRoadRecorder.start();
-                    if (minecraft != null) {
-                        minecraft.setScreen(null);
-                    }
-                }));
-                buttons.add(new AtlasButton(panelX + 170, contentY + 66, 162, 16, "体检+一致性", null, () -> {
-                    List<String> issues = AtlasContent.get().checkRoads(dimension, viewLayer);
-                    com.biyi.atlas.map.AtlasValidator.Report report =
-                            com.biyi.atlas.map.AtlasValidator.run();
-                    StringBuilder text = new StringBuilder();
-                    text.append("道路 ").append(issues.size()).append(" 项");
-                    text.append(" · 一致性 ").append(report.summary());
-                    if (!issues.isEmpty()) {
-                        text.append("｜").append(issues.get(0));
-                    }
-                    message(text.toString());
-                    if (minecraft != null) {
-                        minecraft.player.displayClientMessage(
-                                net.minecraft.network.chat.Component.literal(
-                                        "[避役图志] 一致性明细可用 /biyi_atlas_local verify 查看"), false);
-                    }
-                }));
-                buttons.add(new AtlasButton(panelX + 8, contentY + 86, 158, 16, "缝合端点(≤2格)", null, () -> {
-                    int merged = AtlasContent.get().stitchCloseNodes(dimension, viewLayer, 2.0D);
-                    AtlasContent.get().saveAuthored();
-                    message(merged == 0 ? "没有需要缝合的端点" : "已缝合 " + merged + " 处端点");
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 170, contentY + 86, 162, 16,
-                        "共 " + roadList.size() + " 条 · 完整列表", null, () -> {
-                    if (roadList.isEmpty()) {
-                        message("这一层还没有道路");
-                        return;
-                    }
-                    List<String> names = new ArrayList<>();
-                    for (AtlasRoad road : roadList) {
-                        names.add(road.name() + "(" + road.points().size() + "点/" + road.nodes().size() + "节点)");
-                    }
-                    message("路网：" + String.join("、", names));
-                }));
-                // 几何工具：把"一堆折线"变成一张连通的图
-                buttons.add(new AtlasButton(panelX + 8, contentY + 106, 104, 16, "生成交叉岔口", null, () -> {
-                    int added = com.biyi.atlas.map.RoadGeometry.generateJunctions(dimension, viewLayer, 2.0D);
-                    message(added == 0 ? "没有发现新的交叉点（或已生成过）"
-                            : "已在交叉处生成 " + added + " 个共享岔口节点");
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 116, contentY + 106, 104, 16, "吸附端点(≤3格)", null, () -> {
-                    int snapped = com.biyi.atlas.map.RoadGeometry.snapEndpoints(dimension, viewLayer, 3.0D);
-                    message(snapped == 0 ? "没有可吸附的端点" : "已吸附 " + snapped + " 处端点（接驳/合并）");
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 224, contentY + 106, 108, 16, "简化折线(0.5格)", null, () -> {
-                    int removed = com.biyi.atlas.map.RoadGeometry.simplifyAll(dimension, viewLayer, 0.5D);
-                    message(removed == 0 ? "没有需要简化的顶点" : "已抽稀 " + removed + " 个顶点（受保护顶点保留）");
-                    rebuildButtons();
-                }));
-            }
-            case REGION -> {
-                // 区域：按父子关系的"文件树"呈现
-                List<AreaRow> regionRows = areaRows();
-                int regionRowY = contentY;
-                int regionShown = 0;
-                int regionStart = scrollOf("region");
-                for (int regionIndex = regionStart;
-                        regionIndex < regionRows.size() && regionIndex < regionStart + 5; regionIndex++) {
-                    AreaRow row = regionRows.get(regionIndex);
-                    if (regionShown++ >= 5) {
-                        break;
-                    }
-                    final AtlasRegion target = row.region();
-                    String prefix = row.depth() == 0
-                            ? (row.hasChildren() ? (row.expanded() ? "▾ " : "▸ ") : "○ ")
-                            : "   └ ";
-                    boolean unlocked = AtlasUnlocks.isVisible(target.id());
-                    String label = prefix + (unlocked ? "✔ " : "✖ ") + target.name()
-                            + (target.mapArea() ? "（大区域）" : "");
-                    AtlasButton button = new AtlasButton(panelX + 8 + row.depth() * 12, regionRowY,
-                            324 - row.depth() * 12, 15, trimToWidth(label, 300), null, () -> {
-                        if (row.depth() == 0 && row.hasChildren()) {
-                            if (expandedAreas.contains(target.id())) {
-                                expandedAreas.remove(target.id());
-                            } else {
-                                expandedAreas.add(target.id());
-                            }
-                        }
-                        selectedRegion = target;
-                        setLastSelectedRegion(target);
-                        clearSelectionExcept(target);
-                        rebuildButtons();
-                    });
-                    button.selected = target.equals(selectedRegion);
-                    buttons.add(button);
-                    regionRowY += 15;
-                }
-                if (regionRows.isEmpty()) {
-                    regionRowY += 15;
-                }
-                buttons.add(new AtlasButton(panelX + 312, contentY, 20, 14, "上一项", null, () -> scrollBy("region", -1, Math.max(0,regionRows.size()-5))));
-                buttons.add(new AtlasButton(panelX + 312, contentY + 15, 20, 14, "下一项", null, () -> scrollBy("region", 1, Math.max(0,regionRows.size()-5))));
-                buttons.add(new AtlasButton(panelX + 8, contentY + 82, 104, 16,
-                        selectedRegion != null && AtlasUnlocks.isUnlocked(selectedRegion.id())
-                                ? "锁定区域" : "解锁区域", null, () -> {
-                    if (selectedRegion == null) {
-                        message("先在树里点一个区域");
-                        return;
-                    }
-                    AtlasUnlocks.toggle(selectedRegion.id());
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(panelX + 116, contentY + 82, 104, 16, "生成许可证", null, () -> {
-                    if (selectedRegion == null) {
-                        message("先在树里点一个区域");
-                        return;
-                    }
-                    requestLicense(selectedRegion.id());
-                }));
-                buttons.add(new AtlasButton(panelX + 224, contentY + 82, 108, 16, "编辑该区域", null, () -> {
-                    if (selectedRegion == null) {
-                        message("先在树里点一个区域");
-                        return;
-                    }
-                    openEditForSelection();
-                }));
-                // 分层锁批量开关：未解锁区域（含父已解锁的子区域）是否隐藏其内部内容
-                buttons.add(new AtlasButton(panelX + 8, contentY + 104, 324, 16,
-                        "批量：子区域锁定隐藏内容 " + (AtlasContent.get().allChildLocksContent()
-                                ? "开（点=全部关闭）" : "关（点=全部开启）"), null, () -> {
-                    boolean next = !AtlasContent.get().allChildLocksContent();
-                    int changed = AtlasContent.get().setChildLocksContent(next);
-                    AtlasContent.get().saveAuthored();
-                    message("已把 " + changed + " 个区域改为\"" + (next ? "锁定即隐藏内容" : "锁定不隐藏内容") + "\"");
-                    rebuildButtons();
-                }));
-            }
-        }
-        // 关键：作者侧也要加"信息窗按钮"（曾经只在玩家分支调用 → 作者信息窗只剩文字、没有编辑按钮）
-        addSelectionButtons();
-        if(authorMode){
-            buildingSection=UiSection.TOOLS;
-            buttons.add(new AtlasButton(0,0,132,18,"撤销编辑 Ctrl+Z",null,()->moveEditHistory(false)));
-            buttons.add(new AtlasButton(136,0,132,18,"重做编辑 Ctrl+Y",null,()->moveEditHistory(true)));
-            buildingSection=UiSection.WAYPOINT;
-            buttons.add(new AtlasButton(0,0,132,18,"撤销路标删除",null,()->{
-                try{
-                    if(!AtlasAuthoring.allowed())return;
-                    if(!AtlasStorage.get(dimension).restoreDeletedWaypoint()){message("当前维度没有可恢复的路标");return;}
-                    AtlasStorage.markDirty();AtlasStorage.flush();rebuildButtons();message("已恢复最近删除的路标");
-                }catch(Exception e){message(e.getMessage());}
-            }));
-        }
-        if (this instanceof EditorAtlasScreen editor) {
-            buildingSection = UiSection.SETTINGS;
-            buttons.add(new AtlasButton(0, 0, 110, 18, "作者权限与服务", null,
-                    () -> minecraft.setScreen(new EditorServiceScreen(editor))));
-        }
-        arrangeUi();
+    }
+
+    private void addRuleControls(){
+        rule("未解锁隐藏道路",AtlasSettings.lockRoads(),AtlasSettings::toggleLockRoads);
+        rule("未解锁隐藏路标",AtlasSettings.lockWaypoints(),AtlasSettings::toggleLockWaypoints);
+        rule("未解锁隐藏地点",AtlasSettings.lockPlaces(),AtlasSettings::toggleLockPlaces);
+        rule("玩家可见道路节点",AtlasSettings.showNodesToPlayers(),AtlasSettings::toggleShowNodesToPlayers);
+    }
+    private void rule(String label,boolean value,Runnable update){
+        drawerAction(label+" · "+(value?"开":"关"),()->{update.run();AtlasSettings.save();rebuildButtons();});
+    }
+    void showProjectRules(){
+        closeBenchMenu();drawerOpen=true;drawerSection=UiSection.SETTINGS;drawerScroll=0;rebuildButtons();
     }
 
     protected final void moveEditHistory(boolean redo){
@@ -3391,35 +2917,8 @@ public class AtlasScreen extends Screen {
                     values -> updateWaypoint(target, values.get("名称"), values.get("描述"))));
             return;
         }
-        if (selectedPlace != null) {
-            AtlasPlace target = selectedPlace;
-            minecraft.setScreen(new AtlasEditScreen(this, "编辑地点",
-                    List.of("X " + (int) target.x() + "  Z " + (int) target.z()),
-                    List.of(new AtlasEditScreen.TextInput("名称", target.name()),
-                            new AtlasEditScreen.TextInput("描述", target.description())),
-                    List.of(
-                            new AtlasEditScreen.Cycle("图标",
-                                    () -> currentPlace(target).icon(),
-                                    () -> cyclePlaceIcon(target)),
-                            new AtlasEditScreen.Cycle("层级",
-                                    () -> String.valueOf(currentPlace(target).layer()),
-                                    () -> moveSelectionLayer(1)),
-                            new AtlasEditScreen.Cycle("所属区域",
-                                    () -> {
-                                        String region = currentPlace(target).region();
-                                        return region.isEmpty() ? "（无）" : region;
-                                    },
-                                    () -> cyclePlaceRegion(target)),
-                            new AtlasEditScreen.Cycle("常显名字",
-                                    () -> currentPlace(target).alwaysLabel() ? "是" : "否",
-                                    () -> togglePlaceLabel(target))),
-                    values -> {
-                        AtlasPlace current = currentPlace(target);
-                        replacePlace(current, new AtlasPlace(values.get("名称"), current.type(),
-                                current.dimension(), current.layer(), current.region(), current.x(),
-                                current.z(), current.icon(), current.rgb(), values.get("描述"),
-                                current.alwaysLabel(), current.interactive()));
-                    }));
+        if (selectedPlace != null && this instanceof EditorAtlasScreen editor) {
+            minecraft.setScreen(new MarkerEditScreen(editor,selectedPlace));
             return;
         }
         if (selectedRoad != null) {
@@ -3452,9 +2951,6 @@ public class AtlasScreen extends Screen {
                             new AtlasEditScreen.TextInput("标注文字", target.labelText()),
                             new AtlasEditScreen.TextInput("许可证 id", target.unlockId())),
                     List.of(
-                            new AtlasEditScreen.Cycle("层级",
-                                    () -> String.valueOf(currentRegion(target.id()).layer()),
-                                    () -> cycleRegionLayer(target.id(), 1)),
                             new AtlasEditScreen.Cycle("父区域",
                                     () -> {
                                         String parent = currentRegion(target.id()).parent();
@@ -3465,16 +2961,13 @@ public class AtlasScreen extends Screen {
                                         return p == null ? parent : p.name();
                                     },
                                     () -> cycleRegionParent(target.id())),
-                            new AtlasEditScreen.Cycle("成品展示方案（大区域）",
-                                    () -> AtlasPresentation.choiceLabel(target.id()),
-                                    () -> {if(currentRegion(target.id()).mapArea())AtlasPresentation.cycle(target.id());}),
-                            new AtlasEditScreen.Cycle("地图范围单位",
+                            target.isChild()?new AtlasEditScreen.Cycle("未解锁隐藏内容",
+                                    () -> currentRegion(target.id()).childLocksContent() ? "是" : "否",
+                                    () -> toggleRegionChildLocks(target.id())):
+                                    new AtlasEditScreen.Cycle("作为玩家地图范围",
                                     () -> currentRegion(target.id()).mapArea() ? "是" : "否",
                                     () -> toggleRegionMapArea(target.id())),
-                            new AtlasEditScreen.Cycle("锁定子区域内容",
-                                    () -> currentRegion(target.id()).childLocksContent() ? "是" : "否",
-                                    () -> toggleRegionChildLocks(target.id())),
-                            new AtlasEditScreen.Cycle("未解锁示边界",
+                            new AtlasEditScreen.Cycle("未解锁显示边界",
                                     () -> currentRegion(target.id()).showOutlineWhenLocked() ? "是" : "否",
                                     () -> toggleRegionOutline(target.id())),
                             new AtlasEditScreen.Cycle("默认解锁",
@@ -3495,11 +2988,6 @@ public class AtlasScreen extends Screen {
     private AtlasRegion currentRegion(String id) {
         AtlasRegion region = AtlasContent.get().regionById(id);
         return region == null ? selectedRegion : region;
-    }
-
-    private AtlasPlace currentPlace(AtlasPlace place) {
-        AtlasPlace current = AtlasContent.get().placeByKey(place.key());
-        return current == null ? place : current;
     }
 
     private AtlasRoad currentRoad(AtlasRoad road) {
@@ -3544,10 +3032,10 @@ public class AtlasScreen extends Screen {
         rebuildButtons();
     }
 
-    private void replacePlace(AtlasPlace oldPlace, AtlasPlace newPlace) {
+    void replacePlace(AtlasPlace oldPlace, AtlasPlace newPlace) {
         AtlasContent.get().removePlace(oldPlace);
         AtlasContent.get().addPlace(newPlace);
-        selectedPlace = newPlace;
+        focusMarker(newPlace,null);
         AtlasContent.get().saveAuthored();
         rebuildButtons();
     }
@@ -3588,15 +3076,6 @@ public class AtlasScreen extends Screen {
         }
         int index = path.lastIndexOf('/');
         return index >= 0 ? path.substring(index + 1) : path;
-    }
-
-    private void cycleRegionLayer(String id, int delta) {
-        AtlasRegion region = currentRegion(id);
-        if (region.isChild() || !AtlasContent.get().childrenOf(id).isEmpty()) {
-            message("有父子关系的区域不能单独换层（先解除父区域）");
-            return;
-        }
-        applyRegion(region.withLayer(region.layer() + delta));
     }
 
     private void cycleRegionImage(String id) {
@@ -3642,6 +3121,7 @@ public class AtlasScreen extends Screen {
         for (var place : content.placesAt(dimension)) if (id.equals(place.region())) affected.add(place.name());
         for (var road : content.roadsAt(dimension)) if (id.equals(road.region())) affected.add(road.name());
         var form = minecraft.screen;
+        if (next.isEmpty() && !region.localFloors().isEmpty()) { message("移为顶层之前，请先在属性里移除局部楼层"); return; }
         String destination = next.isEmpty() ? "顶层" : content.regionById(next).name();
         minecraft.setScreen(new net.minecraft.client.gui.screens.ConfirmScreen(yes -> {
             if (yes && this instanceof EditorAtlasScreen editor && editor.canResume()
@@ -3674,34 +3154,18 @@ public class AtlasScreen extends Screen {
         applyRegion(region.withFlags(region.showOutlineWhenLocked(), !region.defaultUnlocked()));
     }
 
-    private void cyclePlaceIcon(AtlasPlace place) {
-        AtlasPlace current = currentPlace(place);
-        int index = PLACEABLE_ICONS.indexOf(current.icon());
-        String next = PLACEABLE_ICONS.get((index + 1) % PLACEABLE_ICONS.size());
-        replacePlace(current, new AtlasPlace(current.name(), current.type(), current.dimension(),
-                current.layer(), current.region(), current.x(), current.z(), next, current.rgb(),
-                current.description(), current.alwaysLabel(), current.interactive()));
+    void focusMarker(AtlasPlace place,AtlasWaypoint legacy){
+        clearSelection();selectedPlace=place;selectedWaypoint=legacy;
+        viewLayer=editLayer=place!=null?place.layer():legacy.layer();
+        centerX=place!=null?place.x():legacy.x();centerZ=place!=null?place.z():legacy.z();
+        drawerOpen=true;drawerSection=UiSection.INSPECTOR;drawerScroll=0;
+        tool=Tool.SELECT;rebuildButtons();
     }
-
-    private void cyclePlaceRegion(AtlasPlace place) {
-        AtlasPlace current = currentPlace(place);
-        List<String> options = new ArrayList<>();
-        options.add("");
-        for (AtlasRegion region : AtlasContent.get().regionsAt(dimension, current.layer())) {
-            options.add(region.id());
+    void refreshSelectedMarker(){
+        if(selectedPlace!=null){
+            selectedPlace=AtlasContent.get().placeByKey(selectedPlace.key());
+            rebuildButtons();
         }
-        int index = options.indexOf(current.region());
-        String next = options.get((index + 1) % options.size());
-        replacePlace(current, new AtlasPlace(current.name(), current.type(), current.dimension(),
-                current.layer(), next, current.x(), current.z(), current.icon(), current.rgb(),
-                current.description(), current.alwaysLabel(), current.interactive()));
-    }
-
-    private void togglePlaceLabel(AtlasPlace place) {
-        AtlasPlace current = currentPlace(place);
-        replacePlace(current, new AtlasPlace(current.name(), current.type(), current.dimension(),
-                current.layer(), current.region(), current.x(), current.z(), current.icon(), current.rgb(),
-                current.description(), !current.alwaysLabel(), current.interactive()));
     }
 
     private void cycleWaypointType(AtlasWaypoint waypoint) {
@@ -3799,6 +3263,12 @@ public class AtlasScreen extends Screen {
     }
 
     /** 传送到路标（服务端校验并落点）。 */
+    protected void teleportMarker(AtlasPlace place,boolean editor){
+        if(place==null||place.key().isEmpty()||place.key().length()>1024)return;
+        AtlasNetwork.CHANNEL.sendToServer(new com.biyi.atlas.net.TeleportRequestMessage(place.key(),editor,null,0,0));
+        onClose();
+    }
+
     private void teleportTo(AtlasWaypoint waypoint) {
         AtlasNetwork.sendTeleportRequest(dimension, waypoint.x(), waypoint.z());
         message("正在传送到：" + waypoint.name());
@@ -3807,12 +3277,15 @@ public class AtlasScreen extends Screen {
     private void moveSelectionLayer(int delta) {
         if (selectedPlace != null) {
             AtlasPlace target = selectedPlace;
+            int nextLayer=target.layer()+delta;
+            var area=AtlasContent.get().regionInnermostAt(target.dimension(),nextLayer,target.x(),target.z());
             AtlasPlace moved = new AtlasPlace(target.name(), target.type(), target.dimension(),
-                    target.layer() + delta, target.region(), target.x(), target.z(), target.icon(),
-                    target.rgb(), target.description(), target.alwaysLabel(), target.interactive());
-            AtlasContent.get().removePlace(target);
-            AtlasContent.get().addPlace(moved);
-            selectedPlace = moved;
+                    nextLayer, area==null?"":area.id(), target.x(), target.z(), target.icon(),
+                    target.rgb(), target.description(), target.alwaysLabel(), target.interactive(),target.markerId(),target.tags(),target.blockY(),target.binding());
+            if(moved.markerId().isBlank())moved=moved.identified(java.util.UUID.randomUUID().toString(),moved.tags(),moved.blockY());
+            replacePlace(target,moved);
+            message("路标已移动到层 "+nextLayer);
+            return;
         } else if (selectedRoad != null) {
             AtlasRoad target = selectedRoad;
             AtlasRoad moved = target.withLayer(target.layer() + delta);
@@ -3839,157 +3312,42 @@ public class AtlasScreen extends Screen {
         message("已移动到层 " + editLayer);
     }
 
-    private AtlasButton toolButton(int x, int y, int w, String label, Tool target) {
-        AtlasButton button = new AtlasButton(x, y, w, 16, label, null, () -> {
-            tool = target;
-            selectedPlace = null;
-            selectedRegion = null;
-            message("工具：" + target.label);
-            rebuildButtons();
-        });
-        button.selected = tool == target;
-        return button;
-    }
-
     private void changeViewLayer(int delta) {
         viewLayer += delta;
         message("查看层：" + viewLayer);
         rebuildButtons();
     }
 
-    private void renderPanelsOld2(GuiGraphics graphics) {
-        if (buttons.isEmpty()) {
-            return;
-        }
-        int panelX = this.width - MARGIN - PANEL_WIDTH;
-        int panelY = MARGIN;
-        int maxY = panelY + 60;
-        for (AtlasButton button : buttons) {
-            maxY = Math.max(maxY, button.y + button.h);
-        }
-        int panelH = maxY - panelY + 8;
-        drawNineSlice(graphics, UI_FRAME, panelX, panelY, PANEL_WIDTH, panelH, 8);
-
-        graphics.drawString(this.font, "地图", panelX + 10, panelY + 8, 0xFF343F3E, false);
-        int rowY = MARGIN + 48;
-        switch (page) {
-            case PLACE -> graphics.drawString(this.font, "选素材 → 点地图放置",
-                    panelX + 10, rowY, 0xFF586561, false);
-            case ROAD -> graphics.drawString(this.font,
-                    "路网 " + AtlasContent.get().roadsAt(dimension, viewLayer).size() + " 条",
-                    panelX + 10, rowY, 0xFF586561, false);
-            case REGION -> graphics.drawString(this.font,
-                    "区域 " + AtlasContent.get().regionsAt(dimension, viewLayer).size(),
-                    panelX + 10, rowY, 0xFF586561, false);
-        }
-
-        for (AtlasButton button : buttons) {
-            renderButton(graphics, button);
-        }
-        renderSelectionPanel(graphics);
-    }
-
     private void renderButton(GuiGraphics graphics, AtlasButton button) {
         if(!button.visible)return;
-        boolean hovered = button.hit(lastMouseX, lastMouseY);
-        AtlasUiTheme.button(graphics, button.x, button.y, button.w, button.h, button.selected || hovered);
-        if (button.icon != null) {
-            if(AtlasMapSymbols.marker(graphics,button.label,button.x+2,button.y+2,Math.min(button.w-4,button.h-4)))return;
-            graphics.blit(button.icon, button.x + 2, button.y + 2, button.w - 4, button.h - 4,
-                    0.0F, 0.0F, 32, 32, 32, 32);
-        } else if (!button.label.isEmpty()) {
-            String shownLabel=trimToWidth(button.label,Math.max(1,button.w-8));
-            int width = this.font.width(shownLabel);
-            graphics.drawString(this.font, shownLabel,
-                    button.x + (button.w - width) / 2, button.y + (button.h - 8) / 2, 0xFF343F3E, false);
+        var tone=button.primary?AtlasMapChrome.Tone.PRIMARY:
+                button.label.startsWith("删除")?AtlasMapChrome.Tone.DANGER:AtlasMapChrome.Tone.NORMAL;
+        boolean hover=button.hit(lastMouseX,lastMouseY)&&(benchPopup==null||button.popupControl);
+        var caption=button.icon==null?trimToWidth(button.label,button.w-8):"";
+        AtlasMapChrome.chip(graphics,font,Component.literal(caption),button.x,button.y,button.w,button.h,
+                button.enabled.getAsBoolean(),hover,button.selected,tone);
+        if(button.icon!=null){
+            int size=Math.min(button.w-4,button.h-4),x=button.x+(button.w-size)/2,y=button.y+(button.h-size)/2;
+            if(!AtlasMapSymbols.marker(graphics,button.label,x,y,size))
+                graphics.blit(button.icon,x,y,size,size,0f,0f,32,32,32,32);
         }
     }
 
-    /** 保留现有布局调用，统一改为细边冷灰面板。 */
+    /** 在工作台的原有布局中使用统一面板。 */
     private void drawNineSlice(GuiGraphics graphics, ResourceLocation texture, int x, int y, int w, int h,
                                int border) {
         AtlasUiTheme.panel(graphics, x, y, w, h);
     }
     /** 选中元素的信息面板（玩家看信息，作者能改名/改层/删除）。 */
-    private void renderSelectionPanel(GuiGraphics graphics) {
-        if (selectedPlace == null && selectedRoad == null && selectedRegion == null && selectedWaypoint == null) {
-            return;
-        }
-        int x = MARGIN;
-        int y = this.height - MARGIN - 74;
-        int w = 200;
-        drawNineSlice(graphics, UI_FRAME, x, y, w, 70, 8);
-        int ty = y + 8;
-        if (selectedPlace != null) {
-            graphics.drawString(this.font, "地点：" + selectedPlace.name(), x + 10, ty, 0xFF343F3E, false);
-            graphics.drawString(this.font, "层 " + selectedPlace.layer()
-                            + (selectedPlace.region().isEmpty() ? "" : " · 区域 " + selectedPlace.region()),
-                    x + 10, ty + 10, 0xFF586561, false);
-            graphics.drawString(this.font, "X " + (int) selectedPlace.x() + "  Z " + (int) selectedPlace.z(),
-                    x + 10, ty + 20, 0xFF586561, false);
-            graphics.drawString(this.font, "Delete 删除 · L 升降层", x + 10, ty + 34, 0xFF8A6A3A, false);
-        } else if (selectedRoad != null) {
-            graphics.drawString(this.font, "道路：" + selectedRoad.name(), x + 10, ty, 0xFF343F3E, false);
-            graphics.drawString(this.font, "顶点 " + selectedRoad.points().size() + " · 层 " + selectedRoad.layer(),
-                    x + 10, ty + 10, 0xFF586561, false);
-            graphics.drawString(this.font, "Delete 删除 · V 编辑顶点", x + 10, ty + 24, 0xFF8A6A3A, false);
-        } else if (selectedRegion != null) {
-            graphics.drawString(this.font, "区域：" + selectedRegion.name(), x + 10, ty, 0xFF343F3E, false);
-            graphics.drawString(this.font, "许可证 " + selectedRegion.unlockId()
-                            + (AtlasUnlocks.isUnlocked(selectedRegion.id()) ? "（已解锁）" : "（未解锁）"),
-                    x + 10, ty + 10, 0xFF586561, false);
-            graphics.drawString(this.font, "Delete 删除 · U 切换解锁", x + 10, ty + 24, 0xFF8A6A3A, false);
-        } else {
-            graphics.drawString(this.font, "路标：" + selectedWaypoint.name(), x + 10, ty, 0xFF343F3E, false);
-            graphics.drawString(this.font, "类型 " + selectedWaypoint.waypointType().label()
-                            + " · X " + (int) selectedWaypoint.x() + "  Z " + (int) selectedWaypoint.z(),
-                    x + 10, ty + 10, 0xFF586561, false);
-            if (!selectedWaypoint.description().isEmpty()) {
-                graphics.drawString(this.font, selectedWaypoint.description(), x + 10, ty + 20, 0xFF586561, false);
-            }
-            graphics.drawString(this.font, authorMode ? "Delete 删除 · T 换类型" : "点地图其他地方取消选中",
-                    x + 10, ty + 34, 0xFF8A6A3A, false);
-        }
-    }
-
     private void updateHover(double mouseX, double mouseY) {
-        AtlasPlace place = null;
-        AtlasWaypoint waypoint = null;
-        double bestPlace = 14.0D;
-        for (AtlasPlace candidate : AtlasContent.get().placesAt(dimension, viewLayer)) {
-            if (!elementVisible(AtlasVisibility.Kind.PLACE, candidate.region(), candidate.x(), candidate.z())) {
-                continue;
-            }
-            double distance = Math.hypot(screenX(candidate.x()) - mouseX, screenY(candidate.z()) - mouseY);
-            if (distance <= bestPlace) {
-                bestPlace = distance;
-                place = candidate;
-            }
-        }
-        double bestWaypoint = 14.0D;
-        for (AtlasWaypoint candidate : AtlasStorage.get(dimension).waypoints()) {
-            if (candidate.layer() != viewLayer || !elementVisible(AtlasVisibility.Kind.WAYPOINT, null, candidate.x(), candidate.z())) {
-                continue;
-            }
-            double distance = Math.hypot(screenX(candidate.x()) - mouseX, screenY(candidate.z()) - mouseY);
-            if (distance <= bestWaypoint) {
-                bestWaypoint = distance;
-                waypoint = candidate;
-            }
-        }
-        if (place != null && waypoint != null && bestPlace <= bestWaypoint) {
-            waypoint = null;
-        } else if (place != null && waypoint != null) {
-            place = null;
-        }
-        hoveredPlace = place;
-        hoveredWaypoint = waypoint;
+        var hit=markerHits(mouseX,mouseY).choose(null,null,false);
+        hoveredPlace=hit==null?null:hit.place();
+        hoveredWaypoint=hit==null?null:hit.pin();
     }
 
     private void trackHovered() {
         if (hoveredPlace != null) {
-            AtlasTracker.set(new AtlasTracker.Target(hoveredPlace.name(), hoveredPlace.dimension(),
-                    hoveredPlace.x(), hoveredPlace.z(), hoveredPlace.rgb(), hoveredPlace.isTeleport()));
+            AtlasTracker.trackPlace(hoveredPlace);
             message("正在追踪：" + hoveredPlace.name());
         } else if (hoveredWaypoint != null) {
             AtlasTracker.set(new AtlasTracker.Target(hoveredWaypoint.name(), dimension,
@@ -3999,19 +3357,24 @@ public class AtlasScreen extends Screen {
     }
 
     private void addPlace(double worldX, double worldZ, String type) {
+        if(tool==Tool.AUTHOR_WAYPOINT)editLayer=viewLayer;
         boolean teleport = AtlasPlace.TYPE_TELEPORT.equals(type);
         String region = currentRegionId(worldX, worldZ);
-        boolean waypoint = "author_waypoint".equals(type);
-        String name = uniquePlaceName(teleport ? "传送点 " : waypoint ? "作者路标 " : "地点 ", editLayer);
+        boolean npc=AtlasPlace.TYPE_NPC.equals(type);
+        boolean waypoint = AtlasPlace.TYPE_MARKER.equals(type)||npc;
+        String name = uniquePlaceName(teleport ? "传送点 " : npc?"NPC ":waypoint ? "作者路标 " : "地点 ", editLayer);
         // 用调色板里选中的那个图标（历史 bug：这里硬编码了 "flag"，所以放出来全是旗帜）
         String icon = brushIcon == null || brushIcon.isEmpty() ? "pin" : brushIcon;
         AtlasPlace place = teleport
                 ? AtlasPlace.teleport(name, dimension, editLayer, region, worldX, worldZ, "作者放置的传送点")
-                : waypoint ? new AtlasPlace(name, type, dimension, editLayer, region, worldX, worldZ, "flag", iconColor("flag"), "", true, true)
+                : waypoint ? new AtlasPlace(name, type, dimension, editLayer, region, worldX, worldZ, npc?"npc":"flag", iconColor("flag"), "", true, true)
                 : AtlasPlace.poi(name, dimension, editLayer, region, worldX, worldZ, icon,
                         iconColor(icon), "");
+        place=place.identified(java.util.UUID.randomUUID().toString(),"",null);
         AtlasContent.get().addPlace(place);
         AtlasContent.get().saveAuthored();
+        clearSelection();selectedPlace=place;drawerOpen=true;drawerSection=UiSection.INSPECTOR;
+        rebuildButtons();
         message("已添加 " + name + "（图标 " + place.icon() + "）"
                 + (region.isEmpty() ? "" : " · 区域 " + region));
     }
@@ -4061,7 +3424,7 @@ public class AtlasScreen extends Screen {
 
     /** 该坐标落在哪个区域的 id（用于把新元素自动归属到区域，实现"解锁后才可见"）。 */
     private String currentRegionId(double worldX, double worldZ) {
-        AtlasRegion region = AtlasContent.get().regionAt(dimension, editLayer, worldX, worldZ);
+        AtlasRegion region = AtlasContent.get().regionInnermostAt(dimension, editLayer, worldX, worldZ);
         return region == null ? "" : region.id();
     }
 
@@ -4105,6 +3468,16 @@ public class AtlasScreen extends Screen {
         }
         return depth;
     }
+    private void cancelDrawing() {
+        pendingRoad.clear();
+        pendingRegion.clear();
+        brushDragging = false;
+        brushTrail.clear();
+        rectStage = 0;
+        tool = Tool.SELECT;
+        rebuildButtons();
+    }
+
     private void finishRegion() {
         if (pendingRegion.size() < 3) {
             message("区域至少需要三个顶点");
@@ -4148,6 +3521,7 @@ public class AtlasScreen extends Screen {
                 name = parent.name() + " · 分区 " + n;
             }
         } else {
+            if (editLayer != 0) { message("请回到地表 0 层创建大区域"); return; }
             id = content.nextRegionId(dimension, editLayer);
             name = "区域 " + id.substring("region_".length());
         }
@@ -4186,12 +3560,12 @@ public class AtlasScreen extends Screen {
         } else {
             message("已创建大区域「" + name + "」（许可证 id 同名；它是「地图可移动范围」的单位）");
         }
-        pendingRegion.clear();
+        cancelDrawing();
     }
 
     /** 作者预览：右键区域切换"已解锁/未解锁"。 */
     private void toggleRegionAt(double worldX, double worldZ) {
-        AtlasRegion region = AtlasContent.get().regionAt(dimension, viewLayer, worldX, worldZ);
+        AtlasRegion region = AtlasContent.get().regionInnermostAt(dimension, viewLayer, worldX, worldZ);
         if (region == null) {
             message("这里没有区域");
             return;
@@ -4233,7 +3607,7 @@ public class AtlasScreen extends Screen {
         } else {
             message("道路至少需要两个点");
         }
-        pendingRoad.clear();
+        cancelDrawing();
     }
 
     /** 在选中的道路上插入节点：把折线在最近点处切开并登记节点。 */
@@ -4350,7 +3724,7 @@ public class AtlasScreen extends Screen {
         int x = MARGIN;
         int y = this.height - (AtlasRoute.has()?72:46);
         drawNineSlice(graphics, UI_FRAME, x, y, boxWidth, 22, 8);
-        graphics.drawString(this.font, trimToWidth(toast, boxWidth - 14), x + 7, y + 7, 0xFF343F3E, false);
+        graphics.drawString(this.font, trimToWidth(toast, boxWidth - 14), x + 7, y + 7, AtlasMapChrome.TEXT, false);
     }
 
     @Override
@@ -4360,6 +3734,10 @@ public class AtlasScreen extends Screen {
             if(AtlasKeys.OPEN.matches(keyCode,scanCode)){onClose();return true;}
             return true;
         }
+        if(benchMenu!=null&&keyCode==org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE){
+            closeBenchMenu();arrangeUi();return true;
+        }
+        if(benchMenu==EditorWorkbench.Action.PUBLISH||benchMenu==EditorWorkbench.Action.MCP)return true;
         if(authorMode&&hasControlDown()&&(keyCode==org.lwjgl.glfw.GLFW.GLFW_KEY_Z||keyCode==org.lwjgl.glfw.GLFW.GLFW_KEY_Y)){
             moveEditHistory(keyCode==org.lwjgl.glfw.GLFW.GLFW_KEY_Y||hasShiftDown());return true;
         }
@@ -4411,22 +3789,7 @@ public class AtlasScreen extends Screen {
         }
         if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_L && authorMode && hasSelection()) {
             int delta = hasShiftDown() ? -1 : 1;
-            if (selectedPlace != null) {
-                AtlasPlace moved = new AtlasPlace(selectedPlace.name(), selectedPlace.type(),
-                        selectedPlace.dimension(), selectedPlace.layer() + delta, selectedPlace.region(),
-                        selectedPlace.x(), selectedPlace.z(), selectedPlace.icon(), selectedPlace.rgb(),
-                        selectedPlace.description(), selectedPlace.alwaysLabel(), selectedPlace.interactive());
-                AtlasContent.get().removePlace(selectedPlace);
-                AtlasContent.get().addPlace(moved);
-                selectedPlace = moved;
-            } else if (selectedRoad != null) {
-                AtlasRoad moved = selectedRoad.withLayer(selectedRoad.layer() + delta);
-                AtlasContent.get().removeRoad(selectedRoad);
-                AtlasContent.get().addRoad(moved);
-                selectedRoad = moved;
-            }
-            AtlasContent.get().saveAuthored();
-            message("已把选中元素移动到层 " + editLayer);
+            moveSelectionLayer(delta);
             return true;
         }
         if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_BRACKET) {
@@ -4483,15 +3846,12 @@ public class AtlasScreen extends Screen {
                 return true;
             }
             if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_E) {
-                ClientEvents.uploadContent();
-                minecraft.player.connection.sendCommand("biyi_atlas project export shared");
-                message("正在导出完整工程 shared.biyi.zip");
+                com.biyi.atlas.net.PublishClient.exportProject("shared",false);
                 return true;
             }
             if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE
-                    && (!pendingRoad.isEmpty() || !pendingRegion.isEmpty())) {
-                pendingRoad.clear();
-                pendingRegion.clear();
+                    && (tool != Tool.SELECT || !pendingRoad.isEmpty() || !pendingRegion.isEmpty())) {
+                cancelDrawing();
                 message("已取消当前绘制");
                 return true;
             }
@@ -4508,7 +3868,6 @@ public class AtlasScreen extends Screen {
 
     @Override
     public void removed() {
-        if (surfaceReference != null) { surfaceReference.close(); surfaceReference = null; }
         if (this instanceof EditorAtlasScreen && (!pendingRoad.isEmpty() || !pendingRegion.isEmpty())) {
             suspended.save(minecraft.level, minecraft.getConnection(), new EditorDraft.Geometry(
                     dimension.toString(), editLayer, tool.name(), regionBrush.name(), roadBrush.name(),
@@ -4520,9 +3879,10 @@ public class AtlasScreen extends Screen {
     @Override
     public void onClose() {
         revealRegion=null;AtlasUnlockReveal.clear();
+        // Exploration has its own dirty timer and logout flush. Never compress the
+        // whole exploration database on the render thread just for closing M.
+        if (authorMode) AtlasContent.get().saveAuthored();
         super.onClose();
-        AtlasStorage.flush();
-        AtlasContent.get().saveAuthored();
     }
 
     /** 作者模式下的编辑工具。 */
@@ -4551,22 +3911,23 @@ public class AtlasScreen extends Screen {
         if(drawerOpen){
             var frame=uiFrame();var dock=frame.drawer();
             AtlasUiTheme.panel(g,dock.x(),dock.y(),dock.width(),dock.height());
-            g.drawString(font,sectionName(drawerSection),dock.x()+10,dock.y()+10,0xFF343F3E,false);
+            g.drawString(font,sectionName(drawerSection),dock.x()+10,dock.y()+10,AtlasMapChrome.BRASS,false);
             String detail=switch(drawerSection){
-                case INSPECTOR->hasSelection()?selectedTitle():"在地图上选择一个对象";
+                case INSPECTOR->selectedRegion!=null?shortRegionLabel(selectedRegion):hasSelection()?selectedTitle():"在地图上选择一个对象";
                 case REGIONS->authorMode?(selectedRegion==null?"点选对象查看属性":"当前："+selectedRegion.name()):"选择已开放的地图范围";
-                case TOOLS->"先选操作，再向下选择地点素材";
+                case TOOLS->"选图标后右键放置";
                 case WAYPOINT->"点击定位，星号可置顶";
                 case VIEW->"层 "+viewLayer+" · "+dimension.getPath();
-                case WORKFLOW->"采集与发布";
-                case SETTINGS->"地图显示与探索规则";
+                case WORKFLOW->"当前层 · "+AtlasContent.get().roadsAt(dimension,viewLayer).size()+" 条道路";
+                case SETTINGS->"当前实例的显示偏好";
                 case AI->AtlasAiBridge.connectionStatus();
                 default->"";
             };
-            g.drawString(font,trimToWidth(detail,dock.width()-20),dock.x()+10,dock.y()+26,0xFF65716C,false);
+            g.drawString(font,trimToWidth(detail,dock.width()-20),dock.x()+10,dock.y()+25,AtlasMapChrome.TEXT,false);
             if(drawerSection==UiSection.INSPECTOR&&hasSelection()){
-                g.drawString(font,trimToWidth(selectionDescription(),dock.width()-20),dock.x()+10,dock.y()+36,0xFF65716C,false);
+                g.drawString(font,trimToWidth(selectionDescription(),dock.width()-20),dock.x()+10,dock.y()+37,AtlasMapChrome.MUTED,false);
             }
+            AtlasMapChrome.rule(g,dock.x()+9,dock.x()+dock.width()-9,frame.contentTop()-5);
             if(drawerMaxScroll>0){
                 int track=frame.contentBottom()-frame.contentTop();
                 int thumb=Math.max(12,track*track/(track+drawerMaxScroll));
@@ -4577,14 +3938,74 @@ public class AtlasScreen extends Screen {
         if(drawerOpen&&drawerSection==UiSection.AI){
             var dock=uiFrame().drawer();int y=uiFrame().contentTop();
             for(String line:AtlasAiBridge.infoLines()){
-                g.drawString(font,trimToWidth(line,dock.width()-20),dock.x()+10,y,0xFF65716C,false);y+=14;
+                g.drawString(font,trimToWidth(line,dock.width()-20),dock.x()+10,y,AtlasMapChrome.MUTED,false);y+=14;
             }
         }
         renderRouteHud(g);renderToast(g);
-        for(var button:buttons)if(button.visible)renderButton(g,button);
-        for(var button:buttons)if(button.visible&&button.hit(lastMouseX,lastMouseY)
+        for(var button:buttons)if(button.visible&&!button.popupControl)renderButton(g,button);
+        renderBenchPopup(g);
+        for(var button:buttons)if(button.visible&&button.popupControl)renderButton(g,button);
+        for(var button:buttons)if(button.visible&&(benchPopup==null||button.popupControl)&&button.hit(lastMouseX,lastMouseY)
                 &&(button.icon!=null||font.width(button.label)>button.w-8)){
             g.renderTooltip(font,Component.literal(button.label),(int)lastMouseX,(int)lastMouseY);break;
+        }
+    }
+
+    private void renderBenchPopup(GuiGraphics g){
+        if(benchPopup==null)return;
+        var popup=benchPopup;
+        int x=popup.x(),y=popup.y(),w=popup.width();
+        if(benchMenu==EditorWorkbench.Action.PUBLISH||benchMenu==EditorWorkbench.Action.MCP)
+            g.fill(0,0,width,height,0x560f1c19);
+        AtlasUiTheme.panel(g,x,y,w,popup.height());
+        String title=switch(benchMenu){
+            case TREE->"区域树";case TOOLS->"参考地图预览";case DRAW->"绘制对象";
+            case PUBLISH->"玩家地图  /  2.5D";case MCP->"MCP 连接详情";default->"";
+        };
+        if(benchMenu!=EditorWorkbench.Action.PUBLISH)g.drawString(font,title,x+7,y+7,AtlasMapChrome.BRASS,false);
+        if(benchMenu==EditorWorkbench.Action.DRAW&&drawTarget!=Tool.SELECT){
+            g.hLine(x+7,x+w-8,y+66,0xff46574b);
+            g.drawString(font,"笔刷",x+7,y+68,AtlasMapChrome.MUTED,false);
+        }else if(benchMenu==EditorWorkbench.Action.PUBLISH){
+            var target=publishArea();
+            String id=target==null?"":target.id();
+            String name=target==null?"请先选择一个大区域":target.name();
+            String sync=com.biyi.atlas.net.PublishClient.terrainStatus(id);
+            boolean style=AtlasMapSession.matches(id)&&AtlasMapSession.stylePending();
+            String online=target==null?"—":AtlasMapSession.playerVersion(id);
+            String draft=target==null?"—":AtlasMapSession.draftStatus(id);
+            String hint=style?"待更新风格 · "+AtlasMapSession.draftStyle().name():"发布整个大区域 · 不含参考图和局部 3D 模型";
+            if(!sync.isBlank()&&!AtlasMapSession.collecting(id))hint=sync;
+            AtlasUiTheme.rect(g,x+1,y+1,w-2,20,0xff354638);
+            g.drawString(font,title,x+8,y+7,0xfff6eedf,false);
+            name=trimToWidth(name,w-font.width(title)-26);
+            g.drawString(font,name,x+w-9-font.width(name),y+7,0xffb6e4ce,false);
+            g.drawString(font,"玩家版本",x+9,y+30,AtlasMapChrome.MUTED,false);
+            g.drawString(font,trimToWidth(online,w-66),x+56,y+30,online.startsWith("旧版")?0xffffba96:AtlasMapChrome.JADE,false);
+            g.drawString(font,"采集草稿",x+9,y+46,AtlasMapChrome.MUTED,false);
+            g.drawString(font,trimToWidth(draft,w-66),x+56,y+46,AtlasMapChrome.JADE,false);
+            g.hLine(x+9,x+w-10,y+61,0xff46574b);
+            g.drawString(font,trimToWidth(hint,w-18),x+9,y+69,AtlasMapChrome.TEXT,false);
+            g.drawString(font,trimToWidth(switch(publishStep){
+                case NO_AREA -> "从区域树选择要发布的大区域";
+                case BUSY -> "正在提交，请等待服务端确认";
+                case PUBLISH -> "发布后将替换玩家地图";
+                case PAUSE -> "采集在后台继续，可以返回编辑";
+                case STYLE -> "沿用已发布地形，不重新采集";
+                case COLLECT -> "采集完成后可发布 · 只改风格无需重新采集";
+            },w-18),x+9,y+81,AtlasMapChrome.MUTED,false);
+        }else if(benchMenu==EditorWorkbench.Action.MCP){
+            int lineY=y+22;
+            g.drawString(font,AtlasAiBridge.connectionStatus(),x+7,lineY,AtlasMapChrome.MUTED,false);
+            lineY+=13;
+            if(selectedRegion!=null){
+                g.drawString(font,font.plainSubstrByWidth("选区 · "+selectedRegion.name(),w-14),x+7,lineY,AtlasMapChrome.MUTED,false);
+                lineY+=13;
+            }
+            for(var line:AtlasAiBridge.infoLines()){
+                if(lineY>y+101)break;
+                g.drawString(font,font.plainSubstrByWidth(line,w-14),x+7,lineY,AtlasMapChrome.MUTED,false);lineY+=13;
+            }
         }
     }
     private String selectedTitle(){
@@ -4595,91 +4016,34 @@ public class AtlasScreen extends Screen {
         if(selectedNode!=null)return selectedNode.name();
         return selectedRoad!=null?selectedRoad.name():"未选对象";
     }
+    protected static String shortRegionLabel(AtlasRegion region){
+        String label=region.labelText()==null||region.labelText().isBlank()?region.name():region.labelText();
+        var parent=AtlasContent.get().regionById(region.parent());
+        if(parent!=null&&label.startsWith(parent.name()+" · "))label=label.substring(parent.name().length()+3);
+        return label;
+    }
     private String selectionDescription(){
-        if(selectedPlace!=null)return selectedPlace.description().isEmpty()?"地点":selectedPlace.description();
+        if(selectedPlace!=null)return selectedPlace.category()+" · "+selectedPlace.coordinates();
         if(selectedWaypoint!=null)return selectedWaypoint.description().isEmpty()?"路标":selectedWaypoint.description();
-        if(selectedRegion!=null)return "区域 · "+(AtlasUnlocks.isVisible(selectedRegion.id())?"已开放":"未开放")+(authorMode?" · "+selectedRegion.id():"");
+        if(selectedRegion!=null)return (selectedRegion.isChild()?"子区域":"大区域")+" · "+(AtlasUnlocks.isVisible(selectedRegion.id())?"已开放":"未开放");
         if(selectedRoad!=null)return "道路 · "+selectedRoad.points().size()+" 个顶点";
         return "选择下方操作";
     }
 
     /** 点选元素后弹出的信息窗：名称、类型、坐标、描述 + 操作按钮。 */
-    private void renderSelectionWindow(GuiGraphics graphics) {
-        if (!hasSelection()) {
-            return;
-        }
-        int x = MARGIN;
-        int y = selectionWindowY();
-        drawNineSlice(graphics, UI_FRAME, x, y, SELECTION_WINDOW_W, SELECTION_WINDOW_H, 8);
-        int tx = x + 10;
-        String title;
-        String line1;
-        String line2;
-        if (selectedWaypoint != null) {
-            title = "路标 · " + selectedWaypoint.name();
-            line1 = "类型 " + selectedWaypoint.waypointType().label()
-                    + " · X " + (int) selectedWaypoint.x() + "  Z " + (int) selectedWaypoint.z();
-            line2 = selectedWaypoint.description().isEmpty() ? "（无描述）" : selectedWaypoint.description();
-        } else if (selectedPlace != null) {
-            title = "地点 · " + selectedPlace.name();
-            line1 = "图标 " + selectedPlace.icon() + " · 层 " + selectedPlace.layer()
-                    + (selectedPlace.region().isEmpty() ? "" : " · 区域 " + selectedPlace.region());
-            line2 = selectedPlace.description().isEmpty() ? "（无描述）" : selectedPlace.description();
-        } else if (selectedNode != null) {
-            AtlasRoad nodeRoad = selectedRoad == null ? null : currentRoad(selectedRoad);
-            double[] point = nodePoint(nodeRoad, selectedNode);
-            title = "节点 · " + selectedNode.name() + "（" + kindLabel(selectedNode.kind()) + "）";
-            line1 = (nodeRoad == null ? "线路已失效" : "线路 " + nodeRoad.name())
-                    + " · 第 " + selectedNode.index() + " 个点";
-            line2 = point == null ? "坐标无效"
-                    : "X " + (int) point[0] + "  Z " + (int) point[1];
-        } else if (selectedRoad != null) {
-            title = "道路 · " + selectedRoad.name();
-            line1 = "顶点 " + selectedRoad.points().size() + " · 节点 " + selectedRoad.nodes().size()
-                    + " · 层 " + selectedRoad.layer();
-            line2 = selectedRoad.branchOf().isEmpty() ? "（主线）" : "支线 ← " + selectedRoad.branchOf();
-        } else if (selectedImage != null) {
-            title = "地点图 · " + selectedImage.name();
-            line1 = "尺寸 " + (int) (selectedImage.width() * selectedImage.blocksPerPixel()) + "×"
-                    + (int) (selectedImage.height() * selectedImage.blocksPerPixel()) + " 方块 · 层 "
-                    + selectedImage.layer();
-            line2 = selectedImage.description().isEmpty() ? "（无描述）" : selectedImage.description();
-        } else if (selectedRegion != null) {
-            title = "区域 · " + selectedRegion.name();
-            line1 = "许可证 " + selectedRegion.unlockId()
-                    + (AtlasUnlocks.isUnlocked(selectedRegion.id()) ? " · 已解锁" : " · 未解锁");
-            AtlasRegion current = currentRegion(selectedRegion.id());
-            line2 = "边界 " + selectedRegion.outline().size() + " 顶点 · 层 " + selectedRegion.layer();
-        } else {
-            title = "未选中元素";
-            line1 = "在地图上点一下元素";
-            line2 = "";
-        }
-        graphics.drawString(this.font, trimToWidth(title, SELECTION_WINDOW_W - 20), tx, y + 8, 0xFF343F3E, false);
-        graphics.drawString(this.font, trimToWidth(line1, SELECTION_WINDOW_W - 20), tx, y + 20, 0xFF586561, false);
-        graphics.drawString(this.font, trimToWidth(line2, SELECTION_WINDOW_W - 20), tx, y + 32, 0xFF586561, false);
-    }
-
-    private int selectionWindowY() {
-        int bottom = authorMode ? this.height - MARGIN - bottomPanelHeight() : this.height - MARGIN;
-        return bottom - SELECTION_WINDOW_H - 4;
-    }
-
-    // ============================================================ 选中项操作按钮（重建）
-
     private void addSelectionButtons() {
         buildingSection=UiSection.INSPECTOR;
         if (!hasSelection()) {
             return;
         }
         int x = MARGIN + 8;
-        int y = selectionWindowY() + SELECTION_WINDOW_H - 42;
+        int y = 0;
         int y2 = y + 20;
         if (selectedWaypoint != null) {
             final AtlasWaypoint target = selectedWaypoint;
             buttons.add(new AtlasButton(x, y, 62, 16, "定位", null,
                     () -> setCenter(target.x(), target.z())));
-            buttons.add(new AtlasButton(x + 66, y, 62, 16, "追踪", null, () -> {
+            if(!authorMode)buttons.add(new AtlasButton(x + 66, y, 62, 16, "追踪", null, () -> {
                 AtlasTracker.set(new AtlasTracker.Target(target.name(), dimension, target.x(), target.z(),
                         target.waypointType().rgb(), target.waypointType() == WaypointType.TELEPORT));
                 message("开始追踪：" + target.name());
@@ -4688,25 +4052,25 @@ public class AtlasScreen extends Screen {
                 buttons.add(new AtlasButton(x + 132, y, 62, 16, "传送", null, () -> teleportTo(target)));
                 buttons.add(new AtlasButton(x, y2, 96, 16, "编辑信息", null, this::openEditForSelection));
                 buttons.add(new AtlasButton(x + 100, y2, 60, 16, "删除", null, this::deleteSelection));
-                addRouteButton(x + 164, y2, 88, target.x(), target.z(), target.name());
+
             }
         } else if (selectedPlace != null) {
             final AtlasPlace target = selectedPlace;
-            buttons.add(new AtlasButton(x, y, 62, 16, "追踪", null, () -> {
-                AtlasTracker.set(new AtlasTracker.Target(target.name(), target.dimension(), target.x(),
-                        target.z(), target.rgb(), false));
+            if(!authorMode)buttons.add(new AtlasButton(x, y, 62, 16, "追踪", null, () -> {
+                AtlasTracker.trackPlace(target);
                 message("开始追踪：" + target.name());
             }));
             if (authorMode) {
-                buttons.add(new AtlasButton(x + 66, y, 96, 16, "编辑信息", null, this::openEditForSelection));
+                buttons.add(new AtlasButton(x + 64, y, 70, 16, "传送到此", null, ()->teleportMarker(target,true)));
+                buttons.add(new AtlasButton(x + 136, y, 70, 16, "编辑信息", null, this::openEditForSelection));
                 buttons.add(new AtlasButton(x + 166, y, 60, 16, "层 +1", null, () -> moveSelectionLayer(1)));
                 buttons.add(new AtlasButton(x + 230, y, 60, 16, "层 -1", null, () -> moveSelectionLayer(-1)));
                 buttons.add(new AtlasButton(x + 294, y, 60, 16, "删除", null, this::deleteSelection));
-                addRouteButton(x + 164, y2, 88, target.x(), target.z(), target.name());
+
             }
         } else if (selectedImage != null) {
             final AtlasMapImage target = selectedImage;
-            buttons.add(new AtlasButton(x, y, 62, 16, "追踪", null, () -> {
+            if(!authorMode)buttons.add(new AtlasButton(x, y, 62, 16, "追踪", null, () -> {
                 AtlasTracker.set(new AtlasTracker.Target(target.name(), target.dimension(),
                         target.centerX(), target.centerZ(), 0x8C6A3F, false));
                 message("开始追踪：" + target.name());
@@ -4789,18 +4153,12 @@ public class AtlasScreen extends Screen {
         } else if (selectedRegion != null) {
             final AtlasRegion target = selectedRegion;
             // 玩家侧：只看信息与图鉴；所有编辑按钮都在 authorMode 里
+            if(!authorMode){
             buttons.add(new AtlasButton(x, y, 92, 16, "进入该区域", null,
                     () -> switchViewArea(currentRegion(target.id()))));
             addRouteButton(x + 98, y, 64, target.labelX(), target.labelZ(), target.name());
+            }
             if (authorMode) {
-            // ↓ 以下按钮都属于上面已打开的 authorMode 作用域
-            buttons.add(new AtlasButton(x, y2, 60, 16,
-                        AtlasUnlocks.isUnlocked(target.id()) ? "锁定区域" : "解锁区域", null, () -> {
-                    AtlasUnlocks.toggle(target.id());
-                    rebuildButtons();
-                }));
-                buttons.add(new AtlasButton(x + 66, y2, 60, 16, "生成许可证", null,
-                        () -> requestLicense(target.id())));
                 buttons.add(new AtlasButton(x + 132, y2, 50, 16, "编辑信息", null,
                         this::openEditForSelection));
                 // 顶点拖拽编辑：按住顶点拖动改形状；点到边中点=插顶点；Shift+点顶点=删顶点
@@ -4815,6 +4173,29 @@ public class AtlasScreen extends Screen {
                             : "顶点编辑：拖顶点改形状 · 点边中点插入 · Shift+点顶点删除");
                     rebuildButtons();
                 }));
+
+                if(target.isChild())buttons.add(new AtlasButton(x + 162, y2+20, 98, 16, "3D 编辑与采样", null, () -> { if(minecraft.player!=null && minecraft.player.isCreative() && AtlasAuthoring.confirmed() && minecraft.level!=null && target.dimension().equals(minecraft.level.dimension().location())) minecraft.setScreen(new RegionModelScreen(this,target)); else message("请在区域所在维度以作者身份打开"); }));
+                if(target.isChild())drawerAction("局部楼层",()->minecraft.setScreen(new RegionFloorsScreen(this,target.id(),this::applyRegion)));
+                if(target.isChild())buttons.add(new AtlasButton(x + 84, y2+20, 76, 16, "实景标注", null, () -> {
+                    if (minecraft.level == null || !target.dimension().equals(minecraft.level.dimension().location())) {
+                        message("请先进入这个区域所在的维度");
+                        return;
+                    }
+                    if (minecraft.player != null && minecraft.player.isCreative() && AtlasAuthoring.confirmed())
+                        minecraft.setScreen(new SpatialEditorScreen(this, target.id(), this::applyRegion));
+                    else message("实景标注需要创造模式和作者权限");
+                }));
+                if(!target.isChild()&&!target.mapArea())
+                    drawerAction("设为地图范围",()->toggleRegionMapArea(target.id()));
+                if (!target.defaultUnlocked() && AtlasRegion.UNLOCK_LICENSE.equals(target.unlockType())) {
+                    buttons.add(new AtlasButton(x, y2, 60, 16,
+                            AtlasUnlocks.isUnlocked(target.id()) ? "锁定区域" : "解锁区域", null, () -> {
+                        AtlasUnlocks.toggle(target.id());
+                        rebuildButtons();
+                    }));
+                    buttons.add(new AtlasButton(x + 66, y2, 60, 16, "生成许可证", null,
+                            () -> requestLicense(target.id())));
+                }
                 buttons.add(new AtlasButton(x + 300, y, 44, 16, "删除", null, () -> {
                     AtlasRegion current = currentRegion(target.id());
                     int childCount = AtlasContent.get().descendantsOf(target.id()).size();

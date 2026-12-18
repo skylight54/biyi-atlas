@@ -21,7 +21,11 @@ public class RegionGeometryMessage {
     public record Payload(String id, String name, String parent, String unlockType, String unlockId,
                           boolean defaultUnlocked, boolean mapArea, boolean childLocksContent,
                           int lineRgb, int fillRgb, int fillAlpha, double labelX, double labelZ,
-                          boolean showOutlineWhenLocked, List<double[]> outline, String image,String dimension,int layer) {
+                          boolean showOutlineWhenLocked, List<double[]> outline, String image,String dimension,int layer,String labelText) {
+        Payload withLabel(String label){
+            return new Payload(id,name,parent,unlockType,unlockId,defaultUnlocked,mapArea,childLocksContent,
+                    lineRgb,fillRgb,fillAlpha,labelX,labelZ,showOutlineWhenLocked,outline,image,dimension,layer,label);
+        }
     }
 
     private final List<Payload> regions;
@@ -37,7 +41,7 @@ public class RegionGeometryMessage {
             payloads.add(new Payload(entry.id(), entry.name(), entry.parent(), entry.unlockType(),
                     entry.unlockId(), entry.defaultUnlocked(), entry.mapArea(), entry.childLocksContent(),
                     entry.lineRgb(), entry.fillRgb(), entry.fillAlpha(), entry.labelX(), entry.labelZ(),
-                    entry.showOutlineWhenLocked(), entry.outline(), entry.image(),entry.dimension(),entry.layer()));
+                    entry.showOutlineWhenLocked(), entry.outline(), entry.image(),entry.dimension(),entry.layer(),entry.labelText()));
         }
         return new RegionGeometryMessage(payloads);
     }
@@ -65,6 +69,14 @@ public class RegionGeometryMessage {
             for (double[] point : payload.outline()) {
                 buffer.writeVarInt((int) Math.round(point[0] * 16.0D));
                 buffer.writeVarInt((int) Math.round(point[1] * 16.0D));
+            }
+        }
+        // Optional tail keeps the original protocol-7 records readable, including old servers without labels.
+        for(int i=0;i<message.regions.size();i++){
+            var region=message.regions.get(i);
+            if(!region.labelText().isBlank()&&!region.labelText().equals(region.name())){
+                buffer.writeVarInt(i);
+                buffer.writeUtf(region.labelText());
             }
         }
     }
@@ -98,7 +110,14 @@ public class RegionGeometryMessage {
             }
             payloads.add(new Payload(id, name, parent, unlockType, unlockId, defaultUnlocked, mapArea,
                     childLocksContent, lineRgb, fillRgb, fillAlpha, labelX, labelZ,
-                    showOutlineWhenLocked, outline, image,dimension,layer));
+                    showOutlineWhenLocked, outline, image,dimension,layer,name));
+        }
+        int previous=-1;
+        while(buffer.isReadable()){
+            int i=buffer.readVarInt();
+            if(i<=previous||i>=count)throw new IllegalArgumentException("区域标注索引无效");
+            payloads.set(i,payloads.get(i).withLabel(buffer.readUtf()));
+            previous=i;
         }
         return new RegionGeometryMessage(payloads);
     }

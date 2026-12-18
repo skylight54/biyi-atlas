@@ -3,6 +3,7 @@ package com.biyi.atlas.map;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.GsonHelper;
 
@@ -23,7 +24,44 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
                           String labelText, double labelX, double labelZ,
                           boolean showOutlineWhenLocked, String unlockType, String unlockId,
                           boolean defaultUnlocked, String image, List<BestiaryEntry> bestiary,
+                          String parent, boolean mapArea, boolean childLocksContent, List<LocalFloor> localFloors,
+                          List<BlockPos> entranceMarks) {
+
+    /** Floor numbers are local to this region. Zero is the implicit surface. */
+    public record LocalFloor(int number, String name, int minY, int maxY) {
+        public LocalFloor {
+            if (number == 0 || name == null || name.isBlank() || minY > maxY)
+                throw new IllegalArgumentException("Invalid local floor");
+        }
+    }
+
+    public AtlasRegion {
+        localFloors = List.copyOf(localFloors);
+        entranceMarks = List.copyOf(entranceMarks);
+        if ((!localFloors.isEmpty() && (parent == null || parent.isEmpty()))
+                || localFloors.stream().map(LocalFloor::number).distinct().count() != localFloors.size())
+            throw new IllegalArgumentException("Invalid floor owner or duplicate floor");
+    }
+
+    public AtlasRegion(String id, String name, ResourceLocation dimension, int layer,
+                          List<double[]> outline, int lineRgb, int fillRgb, int fillAlpha,
+                          String labelText, double labelX, double labelZ,
+                          boolean showOutlineWhenLocked, String unlockType, String unlockId,
+                          boolean defaultUnlocked, String image, List<BestiaryEntry> bestiary,
                           String parent, boolean mapArea, boolean childLocksContent) {
+        this(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,List.of(),List.of());
+    }
+
+    public AtlasRegion withLocalFloors(List<LocalFloor> floors) {
+        return new AtlasRegion(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,floors,entranceMarks);
+    }
+
+    public AtlasRegion withEntranceMarks(List<BlockPos> marks) {
+        return new AtlasRegion(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,localFloors,marks);
+    }
 
     public static final String UNLOCK_LICENSE = "license";
     public static final String UNLOCK_ADVANCEMENT = "advancement";
@@ -84,37 +122,37 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
     public AtlasRegion withBasic(String newName, String newLabelText, String newUnlockId, String newImage) {
         return new AtlasRegion(id, newName, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 newLabelText, labelX, labelZ, showOutlineWhenLocked, unlockType, newUnlockId,
-                defaultUnlocked, newImage, bestiary, parent, mapArea, childLocksContent);
+                defaultUnlocked, newImage, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
     }
 
     public AtlasRegion withOwner(String newParent, boolean newMapArea, boolean newChildLocksContent) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, newParent, newMapArea, newChildLocksContent);
+                defaultUnlocked, image, bestiary, newParent, newMapArea, newChildLocksContent, localFloors, entranceMarks);
     }
 
     public AtlasRegion withLayer(int newLayer) {
         return new AtlasRegion(id, name, dimension, newLayer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent);
+                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
     }
 
     public AtlasRegion withFlags(boolean outlineWhenLocked, boolean defaultOpen) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, outlineWhenLocked, unlockType, unlockId,
-                defaultOpen, image, bestiary, parent, mapArea, childLocksContent);
+                defaultOpen, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
     }
 
     public AtlasRegion withBestiary(List<BestiaryEntry> newBestiary) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, newBestiary, parent, mapArea, childLocksContent);
+                defaultUnlocked, image, newBestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
     }
 
     public AtlasRegion withOutline(List<double[]> newOutline, double newLabelX, double newLabelZ) {
         return new AtlasRegion(id, name, dimension, layer, newOutline, lineRgb, fillRgb, fillAlpha,
                 labelText, newLabelX, newLabelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent);
+                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
     }
 
     // ------------------------------------------------------------ JSON
@@ -125,6 +163,27 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
         object.addProperty("name", name);
         object.addProperty("dimension", dimension.toString());
         object.addProperty("layer", layer);
+        if (!entranceMarks.isEmpty()) {
+            JsonArray marks = new JsonArray();
+            for (BlockPos pos : entranceMarks) {
+                JsonArray xyz = new JsonArray();
+                xyz.add(pos.getX());
+                xyz.add(pos.getY());
+                xyz.add(pos.getZ());
+                marks.add(xyz);
+            }
+            object.add("entranceMarks", marks);
+        }
+        if (!localFloors.isEmpty()) {
+            var floors = new JsonArray();
+            for (var floor : localFloors) {
+                var row = new JsonObject();
+                row.addProperty("number", floor.number()); row.addProperty("name", floor.name());
+                row.addProperty("minY", floor.minY()); row.addProperty("maxY", floor.maxY());
+                floors.add(row);
+            }
+            object.add("localFloors", floors);
+        }
         object.addProperty("lineColor", String.format("%06X", lineRgb & 0xFFFFFF));
         object.addProperty("fillColor", String.format("%06X", fillRgb & 0xFFFFFF));
         object.addProperty("fillAlpha", fillAlpha);
@@ -204,6 +263,17 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
         if (!parent.isEmpty() && !object.has("mapArea")) {
             mapArea = false;
         }
+        var marks = new java.util.LinkedHashSet<BlockPos>();
+        if (object.has("entranceMarks")) for (var item : object.getAsJsonArray("entranceMarks")) {
+            var xyz = item.getAsJsonArray();
+            marks.add(new BlockPos(xyz.get(0).getAsInt(), xyz.get(1).getAsInt(), xyz.get(2).getAsInt()));
+        }
+        var floors = new ArrayList<LocalFloor>();
+        if (!parent.isEmpty() && object.has("localFloors")) for (var item : object.getAsJsonArray("localFloors")) {
+            var row = item.getAsJsonObject();
+            floors.add(new LocalFloor(row.get("number").getAsInt(),row.get("name").getAsString(),
+                    row.get("minY").getAsInt(),row.get("maxY").getAsInt()));
+        }
         return new AtlasRegion(
                 id,
                 GsonHelper.getAsString(object, "name", id),
@@ -224,6 +294,6 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
                 bestiary,
                 parent,
                 mapArea,
-                !object.has("childLocksContent") || object.get("childLocksContent").getAsBoolean());   // 缺省 = 锁定即隐藏
+                !object.has("childLocksContent") || object.get("childLocksContent").getAsBoolean(), floors, List.copyOf(marks));
     }
 }

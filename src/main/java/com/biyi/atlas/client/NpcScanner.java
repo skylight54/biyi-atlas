@@ -1,6 +1,7 @@
 package com.biyi.atlas.client;
 
-import com.biyi.atlas.map.AtlasMapData;
+import com.biyi.atlas.map.AtlasPlace;
+import com.biyi.atlas.map.AtlasContent;
 import com.biyi.atlas.map.WaypointType;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
@@ -11,46 +12,63 @@ import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.List;
 
-/**
- * NPC 批量扫描（**可选**作者操作）：把附近的 NPC 一次性标成路标，
- * 省得用路标魔杖一个个右键。默认把 CNPC（customnpcs）NPC 当作传送点/任务点候选。
- */
+/** Read-only scan. Only explicitly chosen entities become authored map markers. */
 public final class NpcScanner {
+    private NpcScanner() {}
 
-    private NpcScanner() {
+    static boolean canEdit(){
+        var mc=Minecraft.getInstance();
+        return mc.level!=null&&mc.player!=null&&mc.player.isCreative()&&AtlasAuthoring.confirmed();
     }
 
     public static String scan(double radius) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player == null || minecraft.level == null) {
-            return "没有世界";
-        }
-        AABB box = minecraft.player.getBoundingBox().inflate(radius);
-        List<Entity> entities = minecraft.level.getEntities(minecraft.player, box);
-        AtlasMapData data = AtlasStorage.get(minecraft.level.dimension().location());
-        int added = 0;
-        int skipped = 0;
-        for (Entity entity : entities) {
-            if (entity instanceof Player || !(entity instanceof LivingEntity)) {
-                continue;
-            }
-            if (!isNpcCandidate(entity)) {
-                continue;
-            }
-            String name = entity.getDisplayName().getString();
-            if (name == null || name.isBlank()) {
-                name = entity.getName().getString();
-            }
-            if (data.hasWaypointAt(name, entity.getX(), entity.getZ())) {
-                skipped++;
-                continue;
-            }
-            data.addWaypoint(name, WaypointType.TELEPORT.name(), entity.getX(), entity.getZ(), "NPC 扫描");
-            added++;
-        }
-        AtlasStorage.markDirty();
-        AtlasStorage.flush();
-        return "扫描完成：新增 " + added + " 个路标，跳过重复 " + skipped + " 个（半径 " + (int) radius + "）";
+        if(!canEdit())return "需要作者权限及创造模式";
+        var mc=Minecraft.getInstance();
+        var editor=mc.screen instanceof EditorAtlasScreen screen?screen:new EditorAtlasScreen();
+        if(mc.screen!=editor)mc.setScreen(editor);
+        var directory=new MarkerDirectoryScreen(editor,mc.level.dimension().location(),0);
+        mc.setScreen(directory);
+        directory.scan(radius);
+        return "请在候选列表中确认要标注的 NPC";
+    }
+
+    static List<Entity> nearby(double radius){
+        if(!canEdit())return List.of();
+        var mc=Minecraft.getInstance();
+        AABB box=mc.player.getBoundingBox().inflate(radius);
+        return mc.level.getEntities(mc.player,box).stream()
+                .filter(e->!(e instanceof Player)&&e instanceof LivingEntity&&e.isAlive()
+                        &&mc.player.distanceToSqr(e)<=radius*radius&&isNpcCandidate(e))
+                .sorted(java.util.Comparator.comparingDouble(e->mc.player.distanceToSqr(e))).toList();
+    }
+
+    // Stable across scans without sending entity UUIDs to players.
+    static String id(Entity entity){
+        return java.util.UUID.nameUUIDFromBytes(("biyi:npc:"+entity.getUUID()).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    static AtlasPlace record(Entity e,WaypointType category){
+        return record(e,category,0);
+    }
+
+    static AtlasPlace record(Entity e,WaypointType category,int defaultLayer){
+        if(!canEdit()||!(e instanceof LivingEntity)||e instanceof Player||!e.isAlive()||e.level()!=Minecraft.getInstance().level)return null;
+        String id=id(e);
+        var content=AtlasContent.get();
+        var old=content.placeByKey("marker:"+id);
+        if(old!=null&&!old.isNpc())return null;
+        var dim=e.level().dimension().location();
+        int layer=old==null?defaultLayer:old.layer();
+        var owner=content.regionInnermostAt(dim,layer,e.getX(),e.getZ());
+        var place=new AtlasPlace(old==null?e.getName().getString():old.name(),AtlasPlace.TYPE_NPC,dim,layer,
+                owner==null?"":owner.id(),e.getX(),e.getZ(),old==null?"npc":old.icon(),
+                old==null?0x9d6259:old.rgb(),old==null?"":old.description(),old==null||old.alwaysLabel(),
+                old==null||old.interactive(),id,old==null?(category==null?"":category.label()):old.tags(),e.getBlockY(),new com.biyi.atlas.map.NpcBinding(
+                        old==null?com.biyi.atlas.map.NpcBinding.Mode.FIXED:old.binding().mode(),
+                        old==null?"":old.binding().condition(),e.getUUID(),
+                        old==null?com.biyi.atlas.map.QuestDisplay.NONE:old.binding().quest()));
+        if(!place.equals(old)){content.addPlace(place);content.saveAuthored();}
+        return place;
     }
 
     /** CNPC 的 NPC 或"有自定义名字的生物"都算候选。 */

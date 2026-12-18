@@ -36,6 +36,10 @@ public final class AtlasElementService {
 
     /** 一批一批的元素 JSON（每批是一个 JSON 数组字符串）。 */
     public static List<String> buildBatches(ServerPlayer player) {
+        return buildBatches(player,false);
+    }
+
+    public static List<String> buildBatches(ServerPlayer player,boolean subscribe) {
         List<String> batches = new ArrayList<>();
         if (player == null) {
             return batches;
@@ -43,18 +47,54 @@ public final class AtlasElementService {
         MinecraftServer server = player.server;
         AtlasRegionRegistry.refreshIfStale(server);
         String text = AtlasRegionRegistry.rawContentText(server);
-        if (text == null || text.isEmpty()) {
-            return batches;
-        }
-        JsonObject root;
-        try {
-            root = GsonHelper.parse(text);
-        } catch (Exception error) {
-            LOGGER.warn("[BiyiAtlas] 解析服务端内容失败: {}", error.toString());
-            return batches;
+        JsonObject root=new JsonObject();
+        if(text!=null && !text.isEmpty()){
+            try{root=GsonHelper.parse(text);}
+            catch(Exception error){LOGGER.warn("[BiyiAtlas] 解析服务端内容失败: {}",error.toString());}
         }
         Set<String> visible = AtlasVisibilityService.visibleFor(player);
         List<JsonElement> out = new ArrayList<>();
+        JsonElement regions = section(root, "Regions", "regions");
+        if (regions != null && regions.isJsonArray()) for (var item : regions.getAsJsonArray()) {
+            if (!item.isJsonObject()) continue;
+            var region = item.getAsJsonObject();
+            String owner = GsonHelper.getAsString(region, "id", "");
+            if (!visible.contains(owner)) continue;
+            if (!GsonHelper.getAsString(region,"parent","").isBlank() && region.has("localFloors") && region.get("localFloors").isJsonArray()){
+                for(var floor:region.getAsJsonArray("localFloors")){
+                    if(!floor.isJsonObject())continue;
+                    var entry=floor.getAsJsonObject().deepCopy();
+                    entry.addProperty("kind","localFloor");
+                    entry.addProperty("region",owner);
+                    out.add(entry);
+                }
+            }
+            if(!region.has("entranceMarks") || !region.get("entranceMarks").isJsonArray())continue;
+            String dimension=GsonHelper.getAsString(region,"dimension","minecraft:overworld");
+            int layer=GsonHelper.getAsInt(region,"layer",0);
+            for (var mark : region.getAsJsonArray("entranceMarks")) {
+                if(!mark.isJsonArray() || mark.getAsJsonArray().size()!=3)continue;
+                var xyz = mark.getAsJsonArray();
+                boolean numeric=true;
+                for(var coordinate:xyz)numeric &= coordinate.isJsonPrimitive() && coordinate.getAsJsonPrimitive().isNumber();
+                if(!numeric)continue;
+                String inner = innermostRegion(xyz.get(0).getAsInt()+.5, xyz.get(2).getAsInt()+.5,dimension,layer);
+                if (inner != null && !visible.contains(inner)) continue;
+                var entry = new JsonObject();
+                entry.addProperty("kind", "entrance");
+                entry.addProperty("region", owner);
+                entry.add("xyz", xyz);
+                out.add(entry);
+            }
+        }
+
+        for(var region:AtlasRegionRegistry.entries()){
+            if(region.layer()!=0 || !visible.contains(region.id()))continue;
+            String revision=RegionModelServer.revision(server,region);
+            if(revision.isEmpty())continue;
+            var item=new JsonObject();item.addProperty("kind","publishedModel");
+            item.addProperty("region",region.id());item.addProperty("revision",revision);out.add(item);
+        }
 
         JsonElement roads = section(root, "Roads", "roads");
         if (roads != null && roads.isJsonArray()) {
@@ -75,6 +115,7 @@ public final class AtlasElementService {
             }
         }
 
+        var audience=new NpcAudience(root,visible);
         JsonElement places = section(root, "Places", "places");
         if (places != null && places.isJsonArray()) {
             for (JsonElement item : places.getAsJsonArray()) {
@@ -82,6 +123,10 @@ public final class AtlasElementService {
                     continue;
                 }
                 JsonObject place = item.getAsJsonObject().deepCopy();
+                if("npc".equals(GsonHelper.getAsString(place,"type",""))){
+                    audience.include(player,com.biyi.atlas.map.AtlasPlace.fromJson(place),out);
+                    continue;
+                }
                 String region = GsonHelper.getAsString(place, "region", "");
                 if (!region.isEmpty() && !visible.contains(region)) {
                     continue;
@@ -89,15 +134,18 @@ public final class AtlasElementService {
                 // 关键：还要按**坐标**判一次（元素可能挂在父区域上，但实际落在未解锁的子区域里）
                 double px = GsonHelper.getAsDouble(place, "x", 0.0D);
                 double pz = GsonHelper.getAsDouble(place, "z", 0.0D);
-                String innermost = innermostRegion(px, pz);
+                String innermost = innermostRegion(px, pz,GsonHelper.getAsString(place,"dimension","minecraft:overworld"),
+                        GsonHelper.getAsInt(place,"layer",0));
                 if (innermost != null && !innermost.isEmpty() && !visible.contains(innermost)) {
                     continue;
                 }
                 place.addProperty("kind", "place");
+                place.addProperty("markerTravel",audience.permitsTravel(GsonHelper.getAsString(place,"tags","")));
                 out.add(place);
             }
         }
 
+        if(subscribe)audience.install(player);
         // 分批
         JsonArray batch = new JsonArray();
         int size = 2;
@@ -117,7 +165,27 @@ public final class AtlasElementService {
         return batches;
     }
 
-    private static JsonElement section(JsonObject root, String newKey, String legacyKey) {
+    /** Read the published project on explicit admin request only. A prefix must identify just one quest. */
+    public static java.util.Map<String,Integer> dualQuests(MinecraftServer server){
+        AtlasRegionRegistry.refreshIfStale(server);
+        var result=new java.util.TreeMap<String,Integer>();
+        String text=AtlasRegionRegistry.rawContentText(server);
+        if(text==null||text.isBlank())return result;
+        var places=section(GsonHelper.parse(text),"Places","places");
+        if(places==null)return result;
+        for(var item:places.getAsJsonArray()){
+            var p=com.biyi.atlas.map.AtlasPlace.fromJson(item.getAsJsonObject());
+            if(p==null||!p.isNpc()||p.binding().mode()!=com.biyi.atlas.map.NpcBinding.Mode.STORY)continue;
+            var quest=p.binding().quest();
+            if(quest.source()!=com.biyi.atlas.map.QuestDisplay.Source.DUAL)continue;
+            if(!p.binding().valid())throw new IllegalArgumentException("无效的任务绑定 "+p.name());
+            var existing=result.putIfAbsent(quest.prefix(),quest.id());
+            if(existing!=null&&existing!=quest.id())throw new IllegalArgumentException("多个任务共用前缀 "+quest.prefix());
+        }
+        return result;
+    }
+
+    static JsonElement section(JsonObject root, String newKey, String legacyKey) {
         if (root.has(newKey) && root.get(newKey).isJsonObject()) {
             JsonObject section = root.getAsJsonObject(newKey);
             if (section.has("list")) {
@@ -177,9 +245,13 @@ public final class AtlasElementService {
 
     /** 坐标处**最内层**区域 id（没有则 null）。 */
     public static String innermostRegion(double x, double z) {
+        return innermostRegion(x,z,null,0);
+    }
+    static String innermostRegion(double x,double z,String dimension,int layer) {
         String best = null;
         int bestDepth = -1;
         for (AtlasRegionRegistry.Entry entry : AtlasRegionRegistry.entries()) {
+            if(dimension!=null && (!dimension.equals(entry.dimension()) || layer!=entry.layer()))continue;
             List<double[]> outline = entry.outline();
             if (outline.size() < 3 || !contains(outline, x, z)) {
                 continue;
@@ -193,7 +265,7 @@ public final class AtlasElementService {
         return best;
     }
 
-    private static boolean contains(List<double[]> outline, double x, double z) {
+    static boolean contains(List<double[]> outline, double x, double z) {
         boolean inside = false;
         for (int i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
             double xi = outline.get(i)[0];

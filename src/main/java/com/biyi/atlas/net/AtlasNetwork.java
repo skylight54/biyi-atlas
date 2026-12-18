@@ -10,7 +10,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 /** 服务端 → 客户端的两类消息：打开地图、解锁区域。 */
 public final class AtlasNetwork {
 
-    private static final String PROTOCOL = "6";
+    private static final String PROTOCOL = "7";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(BiyiAtlas.MODID, "main"),
@@ -23,6 +23,11 @@ public final class AtlasNetwork {
 
     public static void register() {
         int id = 0;
+        CHANNEL.registerMessage(102,RegionModelDownload.Request.class,RegionModelDownload.Request::encode,
+                RegionModelDownload.Request::decode,RegionModelDownload.Request::handle,
+                java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(103,RegionModelDownload.class,RegionModelDownload::encode,RegionModelDownload::decode,
+                RegionModelDownload::handle,java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(101, PublishReceiptMessage.class, PublishReceiptMessage::encode,
                 PublishReceiptMessage::decode, PublishReceiptMessage::handle,
                 java.util.Optional.of(net.minecraftforge.network.NetworkDirection.PLAY_TO_CLIENT));
@@ -82,7 +87,7 @@ public final class AtlasNetwork {
      * 第一批带 reset=true，客户端据此清掉上一轮的服务端元素。
      */
     public static void sendElementGeometry(ServerPlayer player) {
-        java.util.List<String> batches = com.biyi.atlas.server.AtlasElementService.buildBatches(player);
+        java.util.List<String> batches = com.biyi.atlas.server.AtlasElementService.buildBatches(player,true);
         for (int i = 0; i < batches.size(); i++) {
             CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                     new ElementGeometryMessage(i == 0, batches.get(i)));

@@ -9,6 +9,19 @@ public final class TerrainChecks {
     }
 
     public static void main(String[] args) {
+        var child = AtlasRegion.fromJson(com.google.gson.JsonParser.parseString(
+                "{'id':'cave','parent':'world','dimension':'minecraft:overworld','outline':[[0,0],[5,0],[0,5]]}").getAsJsonObject());
+        var floor = new AtlasRegion.LocalFloor(-1, "地下矿道", -36, 12);
+        var configured = child.withLocalFloors(java.util.List.of(floor)).withBasic("矿区","矿区","cave","");
+        check(AtlasRegion.fromJson(configured.toJson()).localFloors().equals(java.util.List.of(floor)), "区域楼层保存往返");
+        check(child.localFloors().isEmpty() && child.layer()==0,"旧区域默认地表");
+        var doors = java.util.List.of(new net.minecraft.core.BlockPos(1,60,2), new net.minecraft.core.BlockPos(1,92,2));
+        var marked = configured.withEntranceMarks(doors).withLayer(0).withBasic("树屋","树屋","tree","");
+        check(AtlasRegion.fromJson(marked.toJson()).entranceMarks().equals(doors), "重叠入口分别保留高度");
+        check(child.entranceMarks().isEmpty() && !child.toJson().has("entranceMarks"), "旧区域兼容空笔刷");
+        boolean invalidRoot = false;
+        try { configured.withOwner("",true,true); } catch (IllegalArgumentException e) { invalidRoot = true; }
+        check(invalidRoot,"地表大区不能承载扩展楼层");
         FoundationChecks.run();
         checkUiLayout();
         checkProjectBundle();
@@ -80,13 +93,13 @@ public final class TerrainChecks {
         var snapshot=source.tileSnapshot(0,0);source.put(10,10,100,TerrainSurvey.SNOW);
         check(TerrainSurvey.height(snapshot.get(10,10))==64,"后台烘焙快照与主线程修改隔离");
         var entry=new com.biyi.atlas.server.AtlasRegionRegistry.Entry("area","Area","","always","area",true,true,true,
-                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2);
+                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2,"亚当");
         var packet=com.biyi.atlas.net.RegionGeometryMessage.of(java.util.List.of(entry));
         var buffer=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try{
             com.biyi.atlas.net.RegionGeometryMessage.encode(packet,buffer);
             var decoded=com.biyi.atlas.net.RegionGeometryMessage.decode(buffer).regions().get(0);
-            check(decoded.dimension().equals("minecraft:the_nether")&&decoded.layer()==-2&&decoded.mapArea(),"区域协议保留维度层级范围标记");
+            check(decoded.dimension().equals("minecraft:the_nether")&&decoded.layer()==-2&&decoded.mapArea()&&decoded.labelText().equals("亚当"),"区域协议保留维度层级范围标记");
         }finally{buffer.release();}
         var areaPacket=new com.biyi.atlas.net.AreaTerrainMessage(1,"area",123,0,1,new byte[]{1,2,3});
         buffer=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
@@ -211,9 +224,47 @@ public final class TerrainChecks {
         content.removeRegion(borrowed);check(!content.addServerRegion(borrowed),"删除墓碑拒绝迟到服务端区域复活");
         String exported=new String(content.exportAuthoredBytes(),java.nio.charset.StandardCharsets.UTF_8);
         check(exported.contains("qa_deleted")&&exported.contains("ProjectSnapshot"),"借入区域删除后墓碑与完整快照参与上传");
+        checkWorldIsolation(content,borrowed);
         TerrainSurvey data=new TerrainSurvey();for(int z=-3;z<37;z++)for(int x=-3;x<70;x++)data.put(x,z,64+x/4,TerrainSurvey.LAND);
         int[] a=TerrainRaster.bakePadded(data,0,0),b=TerrainRaster.bakePadded(data,1,0);
         for(int y=1;y<129;y++)check(a[y*130+129]==b[y*130+1],"相邻图块的线性过滤外扩像素一致");
+    }
+
+    private static void checkWorldIsolation(AtlasContent content, AtlasRegion borrowed) {
+        try {
+            var dir=java.nio.file.Files.createTempDirectory("atlas-world-isolation");
+            var file=dir.resolve("content.json");
+            content.setImageTransform(borrowed.id(),1,5,-10);
+            check(content.hasPendingEdits(),"作者删除和属性更改需要保存");
+            java.nio.file.Files.write(file,content.exportAuthoredBytes());
+            content.resetDocument();
+            content.readAuthoredInto(file);
+            check(!content.addServerRegion(borrowed)&&content.imageTransform(borrowed.id())!=null,"原世界重开保留删除记录与变换");
+            content.beginTransaction();
+            content.markDirty();
+            content.setWriteProtected(true);
+            int rev=content.contentRevision();
+            content.resetDocument();
+            content.readAuthoredInto(dir.resolve("missing.json"));
+            check(content.contentRevision()!=rev&&content.isWriteProtected()&&!content.inTransaction(),"切换文档清理编辑事务并保留连接权限");
+            check(content.dataVersion()==0&&content.imageTransform(borrowed.id())==null&&content.addServerRegion(borrowed),"新世界同名区域不受旧世界影响");
+            content.acceptServerRegion(borrowed);
+            content.discardRemoteView(java.util.List.of(borrowed.id()),java.util.List.of(),java.util.List.of());
+            content.removeServerRegions(java.util.List.of());
+            content.clearServerElements(java.util.List.of(),java.util.List.of());
+            check(!content.hasPendingEdits(),"接收和清理服务端视图不触发作者保存");
+            content.setWriteProtected(false);
+            for(String invalid:java.util.List.of("{\"DataVersion\":999}", "{\"Regions\":")) {
+                java.nio.file.Files.writeString(file,invalid);
+                content.resetDocument();
+                content.readAuthoredInto(file);
+                check(content.isReadOnly(),"未来版本或损坏的作者文件不得写回");
+                content.resetDocument();
+                content.readAuthoredInto(dir.resolve("missing.json"));
+                check(!content.isReadOnly()&&!content.hasPendingEdits(),"新世界不继承只读状态和待写入数据");
+            }
+            System.out.println("World isolation PASS: deletion records, read-only files, remote changes, stale transaction");
+        } catch(java.io.IOException e) { throw new AssertionError(e); }
     }
 
     private static void checkFogReveal(){

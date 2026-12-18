@@ -7,6 +7,11 @@ import com.biyi.atlas.server.AtlasRegionRegistry;
 import com.biyi.atlas.item.RegionLicenseItem;
 import com.biyi.atlas.registry.ModItems;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.commands.CommandSourceStack;
+import com.biyi.atlas.server.CnpcQuests;
+import com.biyi.atlas.map.QuestDisplay;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
@@ -29,12 +34,96 @@ public final class AtlasCommands {
     private AtlasCommands() {
     }
 
+    private static int questCopy(CommandContext<CommandSourceStack> context,boolean apply)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        var source=context.getSource();
+        var player=EntityArgument.getPlayer(context,"target");
+        int id=IntegerArgumentType.getInteger(context,"quest");
+        String prefix=StringArgumentType.getString(context,"prefix");
+        if(!QuestDisplay.validPrefix(prefix)){
+            source.sendFailure(Component.literal("无效的 Tag 前缀，最长 54 字符"));
+            return 0;
+        }
+        return copyProgress(source,player,java.util.Map.of(prefix,id),apply);
+    }
+    private static int questCopyAll(CommandContext<CommandSourceStack> context,boolean apply)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        var source=context.getSource();
+        java.util.Map<String,Integer> mappings;
+        try{mappings=com.biyi.atlas.server.AtlasElementService.dualQuests(source.getServer());}
+        catch(RuntimeException invalid){
+            source.sendFailure(Component.literal("读取双源配置失败，未写入 · "+invalid.getMessage()));
+            return 0;
+        }
+        return copyProgress(source,EntityArgument.getPlayer(context,"target"),mappings,apply);
+    }
+    private static int copyProgress(CommandSourceStack source,ServerPlayer player,java.util.Map<String,Integer> mappings,boolean apply){
+        if(mappings.isEmpty()){
+            source.sendFailure(Component.literal("服务端工程中没有双源 NPC"));return 0;
+        }
+        var desired=new java.util.TreeSet<String>();
+        var remove=new java.util.TreeSet<String>();
+        var detail=new java.util.ArrayList<String>();
+        for(var entry:mappings.entrySet()){
+            String prefix=entry.getKey();
+            var stage=CnpcQuests.stage(player,entry.getValue());
+            if(stage==null){
+                source.sendFailure(Component.literal("CNPC 任务 #"+entry.getValue()+" 不可用或状态未知，未写入任何标签"));
+                return 0;
+            }
+            desired.addAll(QuestDisplay.snapshot(prefix,stage));
+            remove.addAll(java.util.List.of(prefix+"_start",prefix+"_ready",prefix+"_done"));
+            detail.add("#"+entry.getValue()+" "+stage.label+" · "+prefix);
+        }
+        remove.retainAll(player.getTags());
+        remove.removeAll(desired);
+        var add=new java.util.TreeSet<>(desired);
+        add.removeAll(player.getTags());
+        if(player.getTags().size()-remove.size()+add.size()>1024){
+            source.sendFailure(Component.literal("玩家 Tag 数量将超出上限，未写入"));
+            return 0;
+        }
+        if(apply){
+            remove.forEach(player::removeTag);
+            var written=new java.util.ArrayList<String>();
+            for(var tag:add){
+                if(!player.addTag(tag)){
+                    written.forEach(player::removeTag);
+                    remove.forEach(player::addTag);
+                    source.sendFailure(Component.literal("写入失败，已还原"));
+                    return 0;
+                }
+                written.add(tag);
+            }
+        }
+        if(!apply)for(var line:detail)source.sendSuccess(()->Component.literal(line),false);
+        if(!apply)for(var tag:add)source.sendSuccess(()->Component.literal("+ "+tag),false);
+        if(!apply)for(var tag:remove)source.sendSuccess(()->Component.literal("- "+tag),false);
+        source.sendSuccess(()->Component.literal((apply?"已复制 ":"预览 ")+player.getScoreboardName()
+                +" · 映射 "+mappings.size()+" · 添加 "+add.size()+" · 移除 "+remove.size()+(apply?"":" · 末尾加 apply 执行")),apply);
+        return 1;
+    }
+
     @SubscribeEvent
     public static void onRegisterCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("biyi_atlas")
+                .then(Commands.literal("quest_copy_all").requires(source->source.hasPermission(2))
+                        .then(Commands.argument("target",EntityArgument.player())
+                                .executes(c->questCopyAll(c,false))
+                                .then(Commands.literal("apply").executes(c->questCopyAll(c,true)))))
+                .then(Commands.literal("quest_refresh").requires(source->source.hasPermission(2))
+                        .executes(c->{CnpcQuests.refresh(c.getSource().getPlayerOrException());return 1;}))
+                .then(Commands.literal("quest_copy").requires(source->source.hasPermission(2))
+                        .then(Commands.argument("target",EntityArgument.player())
+                        .then(Commands.argument("quest",IntegerArgumentType.integer(0))
+                        .then(Commands.argument("prefix",StringArgumentType.word())
+                                .executes(c->questCopy(c,false))
+                                .then(Commands.literal("apply").executes(c->questCopy(c,true)))))))
                 .then(Commands.literal("project").requires(source -> source.hasPermission(2))
-                        .then(Commands.literal("export").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),false))))
-                        .then(Commands.literal("import").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),true)))))
+                        .then(Commands.literal("export").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),ProjectMode.AUTHOR))))
+                        .then(Commands.literal("export_play").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),ProjectMode.PLAYER))))
+                        .then(Commands.literal("serve_models").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),ProjectMode.MODELS))))
+                        .then(Commands.literal("import").then(Commands.argument("name",StringArgumentType.word()).executes(c -> project(c.getSource(),StringArgumentType.getString(c,"name"),ProjectMode.IMPORT)))))
                 .then(Commands.literal("open")
                         .executes(context -> open(context.getSource().getPlayerOrException()))
                         .then(Commands.argument("target", EntityArgument.player())
@@ -97,14 +186,15 @@ public final class AtlasCommands {
                                                 StringArgumentType.getString(context, "region")))))));
     }
 
-    private static int project(net.minecraft.commands.CommandSourceStack source,String name,boolean install){
+    private enum ProjectMode { AUTHOR, PLAYER, MODELS, IMPORT }
+    private static int project(net.minecraft.commands.CommandSourceStack source,String name,ProjectMode mode){
         try{
             if(!name.matches("[a-zA-Z0-9_-]{1,64}"))throw new IllegalArgumentException("工程名使用字母、数字、下划线，最多64字符");
             var server=source.getServer();
             var game=net.minecraftforge.fml.loading.FMLPaths.GAMEDIR.get();
             var world=server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).toAbsolutePath().normalize();
             var path=game.resolve("biyi_atlas/projects/"+name+".biyi.zip");
-            if(install){
+            if(mode==ProjectMode.IMPORT){
                 if(server.isDedicatedServer())throw new IllegalArgumentException("当前工程导入用于单人/局域网主机；专服请停服后迁移工程数据并分发自定义资源");
                 var backup=com.biyi.atlas.map.ProjectBundle.install(path,world,game);
                 AtlasRegionRegistry.reload(server);
@@ -116,8 +206,15 @@ public final class AtlasCommands {
                     com.biyi.atlas.net.AreaTerrainMessage.refreshActive(p);
                 }
                 source.sendSuccess(()->Component.literal("地图工程已导入；旧文件备份："+backup+"。重新进入世界以刷新自定义图标和底图缓存。"),false);
+            }else if(mode==ProjectMode.MODELS){
+                int models=com.biyi.atlas.server.RegionModelServer.importPublished(server,path);
+                for(var online:server.getPlayerList().getPlayers())AtlasNetwork.sendElementGeometry(online);
+                source.sendSuccess(()->Component.literal("已安装 "+models+" 个联机模型："+path),false);
+            }else if(mode==ProjectMode.PLAYER){
+                com.biyi.atlas.map.ProjectBundle.export(world,game,path,true,server.isDedicatedServer());
+                source.sendSuccess(()->Component.literal("地图游玩包已导出："+path+"（包含已发布模型，不含模型草稿）"),false);
             }else{
-                com.biyi.atlas.map.ProjectBundle.export(world,game,path);
+                com.biyi.atlas.map.ProjectBundle.export(world,game,path,false,server.isDedicatedServer());
                 source.sendSuccess(()->Component.literal("完整地图工程已导出："+path+"（不含世界方块，需配合相同地图存档/模组资源）"),false);
             }
             return 1;

@@ -13,7 +13,6 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 
 import java.io.File;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -27,7 +26,6 @@ public final class AtlasStorage {
     private static final int AUTOSAVE_INTERVAL_TICKS = 20 * 60;
 
     private static String worldKey;
-    private static boolean migrated;
     private static boolean dirty;
     private static int autosaveTimer = AUTOSAVE_INTERVAL_TICKS;
 
@@ -35,6 +33,7 @@ public final class AtlasStorage {
     }
 
     public static AtlasMapData get(ResourceLocation dimension) {
+        if ("unknown".equals(currentWorldKey())) return new AtlasMapData();
         return DATA.computeIfAbsent(dimension, AtlasStorage::loadFromDisk);
     }
 
@@ -64,6 +63,7 @@ public final class AtlasStorage {
             dirty = false;
             return;
         }
+        if ("unknown".equals(currentWorldKey())) return;
         Path dir = dataDir();
         try {
             Files.createDirectories(dir);
@@ -112,7 +112,7 @@ public final class AtlasStorage {
         return dimension.getNamespace() + "_" + dimension.getPath().replace('/', '_') + ".nbt";
     }
 
-    private static Path dataDir() {
+    static Path dataDir() {
         File gameDir = Minecraft.getInstance().gameDirectory;
         return gameDir.toPath().resolve(BiyiAtlas.MODID).resolve("data").resolve(currentWorldKey());
     }
@@ -130,61 +130,11 @@ public final class AtlasStorage {
             if (server != null && server.ip != null && !server.ip.isEmpty()) {
                 worldKey = "mp_" + server.ip.replaceAll("[^A-Za-z0-9._-]", "_");
             } else {
-                worldKey = "unknown";
+                return "unknown";
             }
         }
         LOGGER.info("[BiyiAtlas] world key = {}", worldKey);
-        migrateLegacy(worldKey);
         return worldKey;
-    }
-
-    /**
-     * 一次性迁移：历史上世界 key 退化成 {@code sp_.}/{@code sp_}（所有存档共用一份），
-     * 把这些旧数据搬到当前世界的目录，避免"换了世界地图就空了"。
-     */
-    private static void migrateLegacy(String newKey) {
-        if (migrated || newKey.equals("unknown")) {
-            return;
-        }
-        migrated = true;
-        Path base = Minecraft.getInstance().gameDirectory.toPath().resolve(BiyiAtlas.MODID);
-        for (String legacy : new String[]{"sp_.", "sp_", "unknown"}) {
-            if (legacy.equals(newKey)) {
-                continue;
-            }
-            copyTreeIfMissing(base.resolve("authored").resolve(legacy), base.resolve("authored").resolve(newKey));
-            copyTreeIfMissing(base.resolve("data").resolve(legacy), base.resolve("data").resolve(newKey));
-            Path from = base.resolve("unlocked").resolve(legacy + ".json.nbt");
-            Path to = base.resolve("unlocked").resolve(newKey + ".json.nbt");
-            if (Files.isRegularFile(from) && !Files.exists(to)) {
-                try {
-                    Files.createDirectories(to.getParent());
-                    Files.copy(from, to);
-                } catch (IOException ignored) {
-                    // 迁移失败不影响使用
-                }
-            }
-        }
-    }
-
-    private static void copyTreeIfMissing(Path from, Path to) {
-        if (!Files.isDirectory(from) || Files.exists(to)) {
-            return;
-        }
-        try (var stream = Files.walk(from)) {
-            for (Path path : stream.toList()) {
-                Path target = to.resolve(from.relativize(path).toString());
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.createDirectories(target.getParent());
-                    Files.copy(path, target);
-                }
-            }
-            LOGGER.info("[BiyiAtlas] migrated legacy map data {} -> {}", from, to);
-        } catch (IOException ignored) {
-            // 迁移失败不影响使用
-        }
     }
 
     /** 单人存档的稳定标识：存档文件夹名（不能用 LevelResource.ROOT，它的 getFileName() 是 "."）。 */

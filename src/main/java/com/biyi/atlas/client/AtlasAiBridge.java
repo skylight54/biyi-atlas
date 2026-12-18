@@ -11,6 +11,9 @@ import java.util.HexFormat;
 
 /** 本地文件桥。只在作者打开地图时消费请求，MCP进程不接触世界存档。 */
 public final class AtlasAiBridge {
+    private record TreeAnchor(java.lang.ref.WeakReference<net.minecraft.client.multiplayer.ClientLevel> level,
+                              String revision,String region,int x,int z) {}
+    private static TreeAnchor anchor;
     private static int ticks;
     private static long heartbeat,lastOperation;
     private static volatile String action="暂无操作",outcome="等待请求";
@@ -43,6 +46,47 @@ public final class AtlasAiBridge {
             action=r.get("action").getAsString();
             if(!map&&!action.equals("capture"))throw new IllegalStateException("此操作需要打开作者地图");
             lastOperation=System.currentTimeMillis();outcome="正在处理";
+            if(action.equals("survey_structure")){
+                if (!(mc.screen instanceof AtlasScreen editor) || !editor.isAuthorMode())
+                    throw new IllegalStateException("请打开作者工作台");
+                String revision=r.get("revision").getAsString();
+                if (!digest(content.exportAuthoredBytes()).equals(revision)) throw new IllegalStateException("请重新获取地图版本");
+                var active=AtlasMapSession.active();
+                var region=content.regionById(r.get("region").getAsString());
+                var server=mc.getSingleplayerServer();
+                var level=mc.level;
+                if (region==null || active==null || !active.id().equals(region.parent())
+                        || !region.dimension().equals(level.dimension().location()) || server==null)
+                    throw new IllegalStateException("请选择当前单人世界活动大区下的子区");
+                var survey=new LandmarkSurvey(region);
+                var chunks=survey.chunks();
+                var dim=level.dimension();
+                working=true;
+                java.util.concurrent.CompletableFuture.runAsync(()->{
+                    for(var pos:chunks){
+                        if(!server.isRunning() || !AtlasAuthoring.confirmed()) throw new IllegalStateException("会话已结束");
+                        var tag=server.submit(()->server.getLevel(dim).getChunkSource().chunkMap.read(pos)).thenCompose(f->f).join();
+                        survey.accept(pos,tag.orElse(null));
+                    }
+                }).whenComplete((unused,error)->mc.execute(()->{
+                    try {
+                        if(error!=null) throw new IllegalStateException(error.getMessage());
+                        if(mc.level!=level || !AtlasAuthoring.confirmed() || !digest(content.exportAuthoredBytes()).equals(revision))
+                            throw new IllegalStateException("地图或权限已改变");
+                        var summary=survey.summary();
+                        anchor=null;
+                        if(summary.has("densestLogColumn")){
+                            var col=summary.getAsJsonObject("densestLogColumn");
+                            anchor=new TreeAnchor(new java.lang.ref.WeakReference<>(level),revision,region.id(),
+                                    col.get("x").getAsInt(),col.get("z").getAsInt());
+                        }
+                        result.add("structureSurvey",summary);result.addProperty("revision",revision);
+                        result.addProperty("ok",true);outcome="建筑子区高度调查完成";
+                    }catch(Exception e){result.addProperty("ok",false);result.addProperty("error",e.toString());outcome=e.getMessage();}
+                    finally{writeResponse(dir,result);working=false;}
+                }));
+                return;
+            }
             if(action.equals("export_art")){
                 if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图版本已改变");
                 var area=AtlasMapSession.active();
@@ -57,7 +101,26 @@ public final class AtlasAiBridge {
                     finally{writeResponse(dir,result);working=false;}
                 });return;
             }
-            if(r.get("action").getAsString().equals("road_style")){
+            if(action.equals("mark_surveyed_tree")){
+                String revision=r.get("revision").getAsString();
+                if(!(mc.screen instanceof AtlasScreen editor) || !editor.isAuthorMode()
+                        || anchor==null || anchor.level.get()!=mc.level || !anchor.revision.equals(revision)
+                        || !digest(content.exportAuthoredBytes()).equals(revision) || !anchor.region.equals(r.get("region").getAsString()))
+                    throw new IllegalStateException("请先在当前作者地图调查这个子区并核对树干位置");
+                var region=content.regionById(anchor.region);
+                var active=AtlasMapSession.active();
+                if(region==null || active==null || !active.id().equals(region.parent()))throw new IllegalArgumentException("活动大区已改变");
+                String label=r.get("name").getAsString().strip();
+                if(label.isEmpty() || label.length()>48 || label.chars().anyMatch(Character::isISOControl))
+                    throw new IllegalArgumentException("地标名称无效");
+                var place=AtlasPlace.poi(label,region.dimension(),region.layer(),region.id(),anchor.x+.5,anchor.z+.5,
+                        "flag",0x597151,"巨树树干位置。旋梯环绕树身，建筑依附于不同高度的平台。");
+                if(content.placeByKey(place.key())!=null)throw new IllegalStateException("同层已存在同名地点");
+                content.addPlace(place);
+                content.saveAuthored();
+                result.addProperty("landmark",place.key());
+                anchor=null;
+            }else if(r.get("action").getAsString().equals("road_style")){
                 if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图已改变，请重新拉取");
                 var road=content.roadByKeyPublic(r.get("road").getAsString());
                 if(road==null)throw new IllegalArgumentException("道路不存在");

@@ -32,8 +32,7 @@ public final class AtlasClientCommands {
     public static void onRegisterClientCommands(RegisterClientCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("biyi_atlas_local")
                 .then(Commands.literal("export_project").then(Commands.argument("name",StringArgumentType.word()).executes(c->{
-                    if(!AtlasAuthoring.allowed())return 0;ClientEvents.uploadContent();
-                    net.minecraft.client.Minecraft.getInstance().player.connection.sendCommand("biyi_atlas project export "+StringArgumentType.getString(c,"name"));return 1;
+                    return com.biyi.atlas.net.PublishClient.exportProject(StringArgumentType.getString(c,"name"),false)?1:0;
                 })))
                 .then(Commands.literal("preview_reveal").then(Commands.argument("id",StringArgumentType.string())
                         .executes(context->{

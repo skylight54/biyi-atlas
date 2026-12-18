@@ -13,11 +13,28 @@ public final class PublishWireChecks {
     public static void run(JsonObject fixture) throws Exception {
         var regions = new LinkedHashMap<String,AtlasRegionRegistry.Entry>();
         AtlasRegionRegistry.mergeDocument(fixture.toString(), regions);
+        var geometry=RegionGeometryMessage.of(regions.values());
+        for(boolean customLabel:new boolean[]{false,true}){
+            var rows=new ArrayList<>(geometry.regions());
+            var first=rows.get(0);
+            if(customLabel)rows.set(0,first.withLabel("亚当"));
+            var wire=new FriendlyByteBuf(Unpooled.buffer());
+            try{
+                RegionGeometryMessage.encode(new RegionGeometryMessage(rows),wire);
+                var decoded=RegionGeometryMessage.decode(wire).regions().get(0);
+                if(!decoded.name().equals(first.name())||!decoded.labelText().equals(customLabel?"亚当":first.labelText()))
+                    throw new AssertionError("region label roundtrip");
+            }finally{wire.release();}
+        }
         var samples = new TerrainSurvey();
         samples.put(-1,0,64,1);
         samples.put(4,4,66,1);
+        var styled = samples.save();
+        if (!InkStyle.read(styled).equals(InkStyle.ORIGINAL)) throw new AssertionError("legacy style");
+        var custom = new InkStyle(10, 30, -80, 18, 70);
+        custom.write(styled);
         for (boolean author : new boolean[]{true,false}) {
-            var delivery = AreaTerrainMessage.visibleTerrain(samples.save(), regions.get("bay"), regions.values(),
+            var delivery = AreaTerrainMessage.visibleTerrain(styled, regions.get("bay"), regions.values(),
                     Set.of("bay"), author);
             var bytes = new ByteArrayOutputStream();
             NbtIo.writeCompressed(delivery.data(),bytes);
@@ -26,11 +43,27 @@ public final class PublishWireChecks {
                 AreaTerrainMessage.encode(new AreaTerrainMessage(2,"bay",1,0,1,bytes.toByteArray()),buffer);
                 var decoded = AreaTerrainMessage.decode(buffer);
                 var client = new TerrainSurvey();
-                client.load(NbtIo.readCompressed(new ByteArrayInputStream(decoded.payload())));
+                var tag = NbtIo.readCompressed(new ByteArrayInputStream(decoded.payload()));
+                if (!custom.equals(InkStyle.read(tag))) throw new AssertionError("lost terrain grade");
+                client.load(tag);
                 if (!client.has(-1,0) || client.has(4,4)!=author) throw new AssertionError("visibility mismatch");
             } finally { buffer.release(); }
         }
         checkDraftHandoff();
+        var draft=new net.minecraft.nbt.CompoundTag();
+        draft.putBoolean("draft",true);
+        draft.putString("draftId","one");
+        for(int phase=0;phase<4;phase++){
+            if(phase==1)draft.putBoolean("complete",true);
+            if(phase==2) {
+                draft.putByteArray("groundRelief",new byte[]{1});
+                draft.putByteArray("sceneRelief",new byte[]{2});
+            }
+            try{
+                AreaTerrainMessage.validateDraft(draft,phase==2?"superseded":"one");
+                if(phase!=3)throw new AssertionError("accepted a partial, legacy, or superseded draft");
+            }catch(IOException expected){if(phase==3)throw expected;}
+        }
         var scheduler = new CoalescedSave();
         scheduler.changed();
         if (!scheduler.poll(0)) throw new AssertionError();
@@ -56,6 +89,8 @@ public final class PublishWireChecks {
                 reloaded.load(stored);
                 if (!projected.fingerprint().equals(reloaded.fingerprint())) throw new AssertionError("draft sample loss");
                 var published=projected.save();
+                var style=InkStyle.PRESETS.get(3).style();
+                style.write(published);
                 published.putString("revision","newer");
                 NbtIo.writeCompressed(published,path.toFile());
                 try {
@@ -64,6 +99,8 @@ public final class PublishWireChecks {
                 } catch (ConcurrentModificationException expected) {
                     if (!NbtIo.readCompressed(draft.toFile()).equals(stored)) throw new AssertionError("stale draft replaced");
                 }
+                if (!style.equals(InkStyle.read(AreaTerrainMessage.persistDraft(path,"shape",projected,"newer",true))))
+                    throw new AssertionError("preparing reset the prior grade");
             } finally {
                 java.nio.file.Files.deleteIfExists(draft);
                 java.nio.file.Files.deleteIfExists(path);

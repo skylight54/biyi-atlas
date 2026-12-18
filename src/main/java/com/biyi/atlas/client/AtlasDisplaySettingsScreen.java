@@ -1,16 +1,21 @@
 package com.biyi.atlas.client;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** Shared personal settings entry. V19 stores its mini-map scale in the held-map preference. */
+/** Shared mini-map preferences with a return path to the caller. */
 public final class AtlasDisplaySettingsScreen extends Screen {
     private final AtlasScreen parent;
+    private final Screen returnTo;
 
     public AtlasDisplaySettingsScreen(AtlasScreen parent) {
+        this(parent, parent);
+    }
+
+    AtlasDisplaySettingsScreen(AtlasScreen parent, Screen returnTo) {
         super(Component.literal("地图显示设置"));
+        this.returnTo = returnTo;
         this.parent = parent;
     }
 
@@ -33,14 +38,15 @@ public final class AtlasDisplaySettingsScreen extends Screen {
         button(controlsX(), y, 176, label, action);
     }
     private void button(int x, int y, int w, String label, Runnable action) {
-        addRenderableWidget(Button.builder(Component.literal(label), b -> {
+        addRenderableWidget(new AtlasMapChrome.Control(x,y,w,20,label,()->{
             action.run();
             if (minecraft.screen == this) rebuildWidgets();
-        }).bounds(x, y, w, 20).build());
+        }));
     }
     @Override public void render(GuiGraphics graphics, int x, int y, float tick) {
-        renderBackground(graphics);
-        graphics.drawCenteredString(font, title, width / 2, height / 2 - 92, 0xffeee7d4);
+        AtlasMapChrome.backdrop(graphics,width,height);
+        AtlasMapChrome.panel(graphics,width/2-156,height/2-89,312,178);
+        graphics.drawCenteredString(font, title, width / 2, height / 2 - 85, 0xffeee7d4);
         graphics.drawCenteredString(font, String.format(java.util.Locale.ROOT, "%.2f×", AtlasSettings.zoom()),
                 controlsX() + 88, height / 2 + 22, 0xffeee7d4);
         int left = controlsX() + 185, top = height / 2 - 35;
@@ -51,7 +57,7 @@ public final class AtlasDisplaySettingsScreen extends Screen {
         pose.pushPose();
         pose.translate(left, top, 0);
         pose.scale(scale, scale, 1);
-        graphics.fill(0, 0, width, height, 0xff233337);
+        graphics.fill(0, 0, width, height, 0xff151e1b);
         if (box.reserved() > 0) graphics.fill(width - box.reserved(), 6, width - 6, box.size() + 6, 0xff56686c);
         if (AtlasSettings.enabled()) {
             graphics.fill(box.left(), box.top(), box.left()+box.size(), box.top()+box.size(), 0xffd6ba80);
@@ -65,6 +71,6 @@ public final class AtlasDisplaySettingsScreen extends Screen {
 
     @Override public void onClose() {
         if (parent.isAuthorMode() && !AtlasAuthoring.confirmed()) AtlasScreen.open();
-        else minecraft.setScreen(parent);
+        else minecraft.setScreen(returnTo);
     }
 }

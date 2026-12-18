@@ -34,7 +34,12 @@ public final class PublishVersionChecks {
         Path other = root.resolve("world-B.json");
         Files.writeString(other, original.toString());
         require(ProjectRevision.commit(other, UUID.randomUUID(),first.receipt().currentRevision(),payload).receipt().outcome()==AreaPublishReceipt.Outcome.CONFLICT);
-        require(ProjectRevision.commit(world,UUID.randomUUID(),first.receipt().currentRevision(),original.toString().getBytes(StandardCharsets.UTF_8)).changed());
+        var restored=ProjectRevision.commit(world,UUID.randomUUID(),first.receipt().currentRevision(),original.toString().getBytes(StandardCharsets.UTF_8));
+        require(restored.changed());
+        var delayed=ProjectRevision.commit(world,op,base,payload);
+        require(!delayed.changed() && delayed.receipt().outcome()==AreaPublishReceipt.Outcome.CONFLICT);
+        require(delayed.receipt().currentRevision().equals(restored.receipt().currentRevision()));
+        require(JsonParser.parseString(Files.readString(world)).getAsJsonObject().getAsJsonObject("Regions").getAsJsonArray("list").size()==2);
         System.out.println("PASS foundation bay/archive: delete, durable duplicate receipt, stale author conflict, disk reopen, other world and explicit restore");
     }
     private static void require(boolean ok) { if (!ok) throw new AssertionError(); }

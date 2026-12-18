@@ -2,12 +2,15 @@ package com.biyi.atlas.map;
 
 import net.minecraft.nbt.CompoundTag;
 
-/**
- * 地图上的一个路标。主要由作者用"路标魔杖"右键 NPC 生成（传送点/任务点/剧情点…），
- * 玩家只读；点开可以看信息。
- */
+/** Optional mapY records the projected surface hit of a private pin. It is not a safe teleport height. */
 public record AtlasWaypoint(String name, String type, int layer, double x, double z, String icon,
-                            String description) {
+                            String description, Double mapY) {
+    public AtlasWaypoint(String name,String type,int layer,double x,double z,String icon,String description){
+        this(name,type,layer,x,z,icon,description,null);
+    }
+    public AtlasWaypoint {
+        if(mapY!=null&&!Double.isFinite(mapY))mapY=null;
+    }
 
     public static final String DEFAULT_ICON = "pin";
 
@@ -34,6 +37,7 @@ public record AtlasWaypoint(String name, String type, int layer, double x, doubl
         tag.putInt("layer", layer);
         tag.putDouble("x", x);
         tag.putDouble("z", z);
+        if(mapY!=null)tag.putDouble("mapY",mapY);
         tag.putString("icon", icon);
         tag.putString("description", description);
         return tag;
@@ -47,6 +51,7 @@ public record AtlasWaypoint(String name, String type, int layer, double x, doubl
                 tag.getDouble("x"),
                 tag.getDouble("z"),
                 tag.contains("icon") ? tag.getString("icon") : DEFAULT_ICON,
-                tag.contains("description") ? tag.getString("description") : "");
+                tag.contains("description") ? tag.getString("description") : "",
+                tag.contains("mapY",net.minecraft.nbt.Tag.TAG_ANY_NUMERIC)?tag.getDouble("mapY"):null);
     }
 }

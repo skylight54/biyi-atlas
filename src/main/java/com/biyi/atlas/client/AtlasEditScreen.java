@@ -15,7 +15,7 @@ import java.util.function.Supplier;
 
 /**
  * 通用"元素编辑"界面：支持多个文本字段 + 多个可循环切换的属性按钮，
- * 所以元素的名字、描述、层级、图标/类型、映像图等都能在这里改。
+ * 所以元素的名字、描述、层级、图标和类型等都能在这里改。
  */
 public class AtlasEditScreen extends Screen {
 
@@ -73,36 +73,22 @@ public class AtlasEditScreen extends Screen {
         for (int i = 0; i < cycles.size(); i++) {
             Cycle cycle = cycles.get(i);
             int y = top + i * 24;
-            Button cycleButton=Button.builder(
-                            Component.literal(cycle.label() + "：" + cycle.value().get()),
-                            button -> {
-                                if (!mayEdit()) return;
-                                cycle.action().run();
-                                rebuildWidgets();
-                            })
-                    .bounds(left, y, formWidth, 20).build();
+            var cycleButton=new AtlasMapChrome.Control(left,y,formWidth,20,cycle.label()+" · "+cycle.value().get(),()->{
+                if(!mayEdit())return;
+                cycle.action().run();
+                rebuildWidgets();
+            });
             cycleButton.visible=y>=contentTop&&y+20<=this.height-58;
             cycleButton.active=cycleButton.visible && mayEdit();
             addRenderableWidget(cycleButton);
         }
         int buttonsY = this.height-34;
-        if (parent instanceof EditorAtlasScreen editor) {
-            int third = (formWidth - 8) / 3;
-            addRenderableWidget(Button.builder(Component.literal("保存文本"), b -> save())
-                    .bounds(left, buttonsY, third, 20).build()).active = mayEdit();
-            addRenderableWidget(Button.builder(Component.literal("玩家预览"), b -> editor.openPreview(this))
-                    .bounds(left + third + 4, buttonsY, third, 20).build()).active = mayEdit();
-            addRenderableWidget(Button.builder(Component.literal("返回"), b -> onClose())
-                    .bounds(left + 2 * third + 8, buttonsY, third, 20).build());
-            updatePanelBottom(buttonsY);
-            editable = mayEdit();
-            return;
-        }
+        int half=(formWidth-6)/2;
+        addRenderableWidget(new AtlasMapChrome.Control(left,buttonsY,half,20,"返回",this::onClose));
+        addRenderableWidget(new AtlasMapChrome.Control(left+half+6,buttonsY,half,20,"保存文本",this::save)
+                .tone(AtlasMapChrome.Tone.PRIMARY)).active=mayEdit();
         updatePanelBottom(buttonsY);
-        addRenderableWidget(Button.builder(Component.literal("保存文本"), button -> save())
-                .bounds(left, buttonsY, (formWidth-8)/2, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("返回"), button -> onClose())
-                .bounds(left + (formWidth+8)/2, buttonsY, (formWidth-8)/2, 20).build());
+        editable=mayEdit();
     }
 
     public void refreshLabels(){rebuildWidgets();}
@@ -141,20 +127,19 @@ public class AtlasEditScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
         int centerX = this.width / 2;
-        // 先画一个羊皮纸面板，让字段/按钮"在框里"
         int left = formLeft-12;
         int right = formLeft+formWidth+12;
         AtlasUiTheme.panel(graphics, left, panelTop, right - left, panelBottom - panelTop);
 
-        graphics.drawCenteredString(this.font, this.title, centerX, panelTop + 8, 0xFF343F3E);
+        graphics.drawCenteredString(this.font, this.title, centerX, panelTop + 8, AtlasMapChrome.TEXT);
         int y = 28;
         for (String line : infoLines.subList(0,Math.min(2,infoLines.size()))) {
-            graphics.drawCenteredString(this.font, Component.literal(font.plainSubstrByWidth(line,formWidth)), centerX, y, 0xFF65716C);
+            graphics.drawCenteredString(this.font, Component.literal(font.plainSubstrByWidth(line,formWidth)), centerX, y, AtlasMapChrome.MUTED);
             y += 12;
         }
         int top = contentTop-scrollOffset;
         for (TextInput input : inputs) {
-            if(top>=contentTop&&top+32<=this.height-58)graphics.drawString(this.font, input.label(), formLeft, top, 0xFF343F3E, false);
+            if(top>=contentTop&&top+32<=this.height-58)graphics.drawString(this.font, input.label(), formLeft, top, AtlasMapChrome.TEXT, false);
             top += 36;
         }
         if(maxScroll>0){
@@ -163,8 +148,9 @@ public class AtlasEditScreen extends Screen {
             int sy=contentTop+(track-thumb)*scrollOffset/Math.max(1,maxScroll);
             AtlasUiTheme.rect(graphics,right-5,sy,2,thumb,0xFF8C9A94);
         }
-        if (!mayEdit()) graphics.drawString(font,"编辑权限已暂停，文本草稿已保留",formLeft,this.height-46,0xff774b35,false);
-        else if(!cycles.isEmpty())graphics.drawString(font,"切换项即时生效",formLeft,this.height-46,0xFF65716C,false);
+        if (!mayEdit()) graphics.drawString(font,"编辑权限已暂停，文本草稿已保留",formLeft,this.height-46,0xffffad94,false);
+        else if(!cycles.isEmpty())graphics.drawString(font,"选项即时生效 · 文本需要保存",formLeft,this.height-46,AtlasMapChrome.MUTED,false);
+        for(var box:boxes)if(box.visible)AtlasMapChrome.field(graphics,box);
         super.render(graphics, mouseX, mouseY, partialTick);
     }
 
@@ -174,7 +160,7 @@ public class AtlasEditScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics graphics) {
-        AtlasUiTheme.rect(graphics, 0, 0, this.width, this.height, 0xC02D3735);
+        AtlasMapChrome.backdrop(graphics,width,height);
     }
 
     @Override

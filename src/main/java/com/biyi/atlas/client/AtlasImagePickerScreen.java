@@ -1,10 +1,7 @@
 package com.biyi.atlas.client;
 
 import com.biyi.atlas.BiyiAtlas;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.fml.loading.FMLPaths;
@@ -16,7 +13,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -27,36 +23,13 @@ import java.util.stream.Stream;
  */
 public class AtlasImagePickerScreen extends Screen {
 
-    /** 用途：作为标记图标（自定义路标图标）或作为地图大图（贴到地图上的图层）。 */
-    public enum Purpose {
-        MARKER_ICON("选择标记图标"),
-        MAP_IMAGE("选择地图大图"),
-        REGION_IMAGE("选择区域映像图");
-
-        final String title;
-
-        Purpose(String title) {
-            this.title = title;
-        }
-    }
-
     private final Screen parent;
-    private final Purpose purpose;
-    private final Consumer<Path> onPickOverride;
-    private final List<Path> files = new ArrayList<>();
-    private FileList list;
-    private String hint = "";
+    private List<Path> files;
+    private int page, rows, x, y, w;
 
-    public AtlasImagePickerScreen(Screen parent, Purpose purpose) {
-        this(parent, purpose, null);
-    }
-
-    /** 带回调的构造：由调用方决定拿到文件后做什么（例如挂到某个区域上）。 */
-    public AtlasImagePickerScreen(Screen parent, Purpose purpose, Consumer<Path> onPickOverride) {
-        super(Component.literal("避役图志 · " + purpose.title));
+    public AtlasImagePickerScreen(Screen parent) {
+        super(Component.literal("导入地标图标"));
         this.parent = parent;
-        this.purpose = purpose;
-        this.onPickOverride = onPickOverride;
     }
 
     /** 预设导入文件夹（自动创建）。 */
@@ -91,122 +64,55 @@ public class AtlasImagePickerScreen extends Screen {
         return result;
     }
 
-    @Override
-    protected void init() {
-        files.clear();
-        files.addAll(listImages());
-        int top = 40;
-        int bottom = this.height - 48;
-        list = new FileList(this.minecraft, this.width, this.height, top, bottom, 22);
-        list.setLeftPos(this.width / 2 - 160);
-        list.fill(files, this::pick);
-        addRenderableWidget(list);
-        addRenderableWidget(Button.builder(Component.literal("刷新列表"), button -> {
-            files.clear();
-            files.addAll(listImages());
-            list.fill(files, this::pick);
-        }).bounds(this.width / 2 - 150, this.height - 36, 90, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("取消"), button -> onClose())
-                .bounds(this.width / 2 + 60, this.height - 36, 90, 20).build());
-        hint = files.isEmpty()
-                ? "文件夹里还没有图片：" + importFolder()
-                : "共 " + files.size() + " 张 · 文件夹：" + importFolder();
+    @Override protected void init() {
+        if(files==null)files=listImages();
+        w=Math.min(330,width-16);
+        rows=Math.max(1,Math.min(11,(height-102)/21));
+        page=Math.max(0,Math.min(page,(files.size()-1)/rows));
+        x=(width-w)/2;y=(height-rows*21-86)/2;
+        int top=y+43;
+        for(int i=0;i<rows && page*rows+i<files.size();i++){
+            Path file=files.get(page*rows+i);
+            var row=new AtlasMapChrome.Control(x+10,top+21*i,w-20,19,file.getFileName().toString(),()->{
+                ExternalImageImport.reportForScreen(CustomIcons.importIcon(file));
+                onClose();
+            });
+            row.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(file.getFileName().toString())));
+            addRenderableWidget(row);
+        }
+        int bottom=top+rows*21+10;
+        if(files.size()>rows) {
+            addRenderableWidget(new AtlasMapChrome.Control(x+10,bottom,54,18,"上一页",()->move(-1))).active=page>0;
+            addRenderableWidget(new AtlasMapChrome.Control(x+68,bottom,54,18,"下一页",()->move(1))).active=(page+1)*rows<files.size();
+        }
+        addRenderableWidget(new AtlasMapChrome.Control(x+w-139,bottom,62,18,"刷新列表",()->{
+            files=listImages();rebuildWidgets();
+        }));
+        addRenderableWidget(new AtlasMapChrome.Control(x+w-73,bottom,63,18,"返回",this::onClose));
     }
 
-    private void pick(Path path) {
-        if (onPickOverride != null) {
-            onPickOverride.accept(path);
-            onClose();
-            return;
-        }
-        if (purpose == Purpose.MARKER_ICON) {
-            ExternalImageImport.reportForScreen(CustomIcons.importIcon(path));
-        } else {
-            ExternalImageImport.importFile(path);
-        }
-        onClose();
+    private void move(int amount) {
+        page+=amount;
+        rebuildWidgets();
     }
 
-    @Override
-    public void render(@NotNull GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderBackground(graphics);
-        int left = this.width / 2 - 170;
-        int right = this.width / 2 + 170;
-        graphics.fill(left, 18, right, this.height - 42, 0xFFE8D5A9);
-        graphics.fill(left, 18, right, 20, 0xFF3A2A1B);
-        graphics.fill(left, this.height - 44, right, this.height - 42, 0xFF3A2A1B);
-        graphics.fill(left, 18, left + 2, this.height - 42, 0xFF3A2A1B);
-        graphics.fill(right - 2, 18, right, this.height - 42, 0xFF3A2A1B);
-        graphics.drawCenteredString(this.font, this.title, this.width / 2, 24, 0xFF3A2A1B);
-        graphics.drawString(this.font, hint, left + 8, 34, 0xFF5A4632, false);
-        super.render(graphics, mouseX, mouseY, partialTick);
+    @Override public boolean mouseScrolled(double mx,double my,double delta) {
+        if(delta!=0 && files.size()>rows)move(delta>0?-1:1);
+        return true;
     }
 
-    @Override
-    public void onClose() {
-        if (this.minecraft != null) {
-            this.minecraft.setScreen(parent);
-        }
+    @Override public void render(@NotNull GuiGraphics g,int mx,int my,float dt) {
+        AtlasMapChrome.backdrop(g,width,height);
+        AtlasMapChrome.panel(g,x,y,w,rows*21+86);
+        g.drawString(font,title,x+10,y+10,AtlasMapChrome.BRASS,false);
+        String count=files.size()>rows?"第 "+(page+1)+" / "+((files.size()+rows-1)/rows)+" 页":files.size()+" 个文件";
+        g.drawString(font,count,x+w-10-font.width(count),y+10,AtlasMapChrome.MUTED,false);
+        g.drawString(font,"biyi_atlas/import/   ·   PNG / JPG",x+10,y+26,AtlasMapChrome.MUTED,false);
+        if(files.isEmpty())g.drawCenteredString(font,"放入图标文件后，点击刷新列表",width/2,height/2-4,AtlasMapChrome.TEXT);
+        super.render(g,mx,my,dt);
     }
 
-    /** 可滚动文件列表（滚轮/滚动条由原版列表组件提供）。 */
-    private static class FileList extends ObjectSelectionList<FileList.FileRow> {
-
-        FileList(Minecraft minecraft, int width, int height, int top, int bottom, int itemHeight) {
-            super(minecraft, width, height, top, bottom, itemHeight);
-        }
-
-        void fill(List<Path> files, Consumer<Path> onPick) {
-            clearEntries();
-            for (Path path : files) {
-                addEntry(new FileRow(path, onPick));
-            }
-        }
-
-        @Override
-        public int getRowWidth() {
-            return 300;
-        }
-
-        @Override
-        protected int getScrollbarPosition() {
-            return this.width / 2 + 158;
-        }
-
-        private static class FileRow extends ObjectSelectionList.Entry<FileRow> {
-            private final Path path;
-            private final Consumer<Path> onPick;
-
-            FileRow(Path path, Consumer<Path> onPick) {
-                this.path = path;
-                this.onPick = onPick;
-            }
-
-            @Override
-            public void render(@NotNull GuiGraphics graphics, int index, int top, int left, int width,
-                               int height, int mouseX, int mouseY, boolean hovered, float partialTick) {
-                String name = path.getFileName().toString();
-                long size = 0L;
-                try {
-                    size = Files.size(path);
-                } catch (IOException ignored) {
-                    // 大小读不到就不显示
-                }
-                String text = (hovered ? "▶ " : "  ") + name + "   (" + (size / 1024) + " KB)";
-                graphics.drawString(Minecraft.getInstance().font, text, left + 4,
-                        top + (height - 8) / 2, hovered ? 0xFF3A2A1B : 0xFF5A4632, false);
-            }
-
-            @Override
-            public boolean mouseClicked(double mouseX, double mouseY, int button) {
-                onPick.accept(path);
-                return true;
-            }
-
-            @Override
-            public @NotNull Component getNarration() {
-                return Component.literal(path.getFileName().toString());
-            }
-        }
+    @Override public void onClose() {
+        minecraft.setScreen(parent);
     }
 }
