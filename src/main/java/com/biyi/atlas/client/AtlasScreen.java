@@ -3,13 +3,10 @@ package com.biyi.atlas.client;
 import com.biyi.atlas.BiyiAtlas;
 import com.biyi.atlas.map.AtlasContent;
 import com.biyi.atlas.map.AtlasMapData;
-import com.biyi.atlas.map.AtlasMapImage;
 import com.biyi.atlas.map.AtlasMarker;
 import com.biyi.atlas.map.AtlasPalette;
 import com.biyi.atlas.map.AtlasPlace;
 import com.biyi.atlas.map.AtlasRegion;
-import com.biyi.atlas.map.AtlasRoad;
-import com.biyi.atlas.map.AtlasRoadNode;
 import com.biyi.atlas.map.AtlasWaypoint;
 import com.biyi.atlas.map.MapAudience;
 import com.biyi.atlas.map.MapViewport;
@@ -38,7 +35,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 手持地图右键打开的全屏羊皮纸地图。 */
+/** 地图画布与作者工作台。 */
 public class AtlasScreen extends Screen {
 
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -80,7 +77,6 @@ public class AtlasScreen extends Screen {
         if (AtlasMapSession.canPublishStyle(id)) return PublishStep.STYLE;
         return PublishStep.COLLECT;
     }
-    private final List<double[]> pendingRoad = new ArrayList<>();
     private final List<double[]> pendingRegion = new ArrayList<>();
     private AtlasPlace hoveredPlace;
     /** 当前查看的深度层与魔杖编辑层：0 地表，-1 地下，+1 上层… */
@@ -101,7 +97,7 @@ public class AtlasScreen extends Screen {
             new ResourceLocation(BiyiAtlas.MODID, "textures/atlas/fog.png");
 
     private final List<AtlasButton> buttons = new ArrayList<>();
-    private enum UiSection {WORKFLOW,TOOLS,REGIONS,WAYPOINT,INSPECTOR,VIEW,PERSONAL,SETTINGS,AI,CHROME}
+    private enum UiSection {TOOLS,REGIONS,WAYPOINT,INSPECTOR,VIEW,PERSONAL,SETTINGS,AI,CHROME}
     private UiSection buildingSection=UiSection.TOOLS,drawerSection=UiSection.TOOLS;
     private final EditorWorkbench bench = new EditorWorkbench();
     private EditorWorkbench.Action benchMenu;
@@ -117,9 +113,6 @@ public class AtlasScreen extends Screen {
         if(selectedPlace!=null)return "p:"+selectedPlace.key();
         if(selectedRegion!=null)return "r:"+selectedRegion.id();
         if(selectedWaypoint!=null)return "w:"+selectedWaypoint.name();
-        if(selectedNode!=null)return "n:"+selectedNode.id();
-        if(selectedImage!=null)return "i:"+selectedImage.id();
-        if(selectedRoad!=null)return "road:"+selectedRoad.key();
         return "";
     }
     private void openDrawer(UiSection section){
@@ -169,7 +162,7 @@ public class AtlasScreen extends Screen {
         }
         buildingSection=UiSection.CHROME;
         if (this instanceof EditorAtlasScreen editor) {
-            boolean drawing = tool == Tool.REGION || tool == Tool.ROAD;
+            boolean drawing = tool == Tool.REGION;
             for (var c : EditorWorkbench.controls(width, height, drawing)) {
                 var action = c.action();
                 var button = new AtlasButton(c.x(), c.y(), c.width(), 18, action.label, null, () -> {
@@ -208,12 +201,12 @@ public class AtlasScreen extends Screen {
                             editor.openPreview(this, dimension);
                         }
                         case UNDO -> {
-                            var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
+                            var points = pendingRegion;
                             if (drawing && !points.isEmpty()) points.remove(points.size()-1);
                             else moveEditHistory(false);
                         }
                         case CANCEL -> cancelDrawing();
-                        case FINISH -> { if (tool == Tool.REGION) finishRegion(); else if (tool == Tool.ROAD) finishRoad(); }
+                        case FINISH -> { if (tool == Tool.REGION) finishRegion(); }
                     }
                 });
                 button.selected = action==benchMenu;
@@ -331,20 +324,18 @@ public class AtlasScreen extends Screen {
                 }
                 benchControl(left,top+60,inner,"返回工作画布",bench.surface==EditorWorkbench.Surface.BASE,
                         ()->setBenchSurface(EditorWorkbench.Surface.BASE));
-                benchControl(left,top+80,half,"视图与楼层",false,()->{closeBenchMenu();openDrawer(UiSection.VIEW);});
-                benchControl(left+half+4,top+80,half,"路网管理",false,()->{closeBenchMenu();openDrawer(UiSection.WORKFLOW);});
+                benchControl(left,top+80,inner,"视图与楼层",false,()->{closeBenchMenu();openDrawer(UiSection.VIEW);});
                 benchControl(left,top+100,inner,"MCP 连接详情",false,()->{benchMenu=EditorWorkbench.Action.MCP;arrangeUi();});
             }
             case DRAW -> {
-                List<Tool> targets=List.of(Tool.REGION,Tool.ROAD,Tool.AUTHOR_WAYPOINT,Tool.PLACE);
-                List<Brush> brushes=drawTarget==Tool.REGION?List.of(Brush.POLY,Brush.FREEHAND,Brush.CIRCLE,Brush.RECT):
-                        drawTarget==Tool.ROAD?List.of(Brush.POLY,Brush.FREEHAND,Brush.LINE):List.of();
+                List<Tool> targets=List.of(Tool.REGION,Tool.AUTHOR_WAYPOINT,Tool.PLACE);
+                List<Brush> brushes=drawTarget==Tool.REGION?List.of(Brush.POLY,Brush.FREEHAND,Brush.CIRCLE,Brush.RECT):List.of();
                 benchPopup=new AtlasUiLayout.Rect(x,y,w,drawTarget==Tool.SELECT?90:106+Math.max(1,(brushes.size()+1)/2)*20);
                 for(int i=0;i<targets.size();i++){
                     var target=targets.get(i);
-                    String label=switch(target){case REGION->"区域边界";case ROAD->"道路";case AUTHOR_WAYPOINT->"路标";default->"地标";};
-                    benchControl(left+i%2*(half+4),top+i/2*20,half,label,target==drawTarget,()->{
-                        if((!pendingRoad.isEmpty()||!pendingRegion.isEmpty())&&target!=tool){
+                    String label=switch(target){case REGION->"区域边界";case AUTHOR_WAYPOINT->"路标";default->"地标";};
+                    benchControl(left+(i==2?half+4:0),top+(i==0?0:20),i==0?inner:half,label,target==drawTarget,()->{
+                        if(!pendingRegion.isEmpty() && target!=tool){
                             message("请先完成或取消当前绘制");return;
                         }
                         drawTarget=target;arrangeUi();
@@ -353,11 +344,11 @@ public class AtlasScreen extends Screen {
                 for(int i=0;i<brushes.size();i++){
                     var brush=brushes.get(i);
                     benchControl(left+i%2*(half+4),top+57+i/2*20,half,brush.label,drawTarget==tool&&brush==brushForCurrentTool(),()->{
-                        if ((!pendingRegion.isEmpty() || !pendingRoad.isEmpty()) && brush != brushForCurrentTool()) {
+                        if (!pendingRegion.isEmpty() && brush != brushForCurrentTool()) {
                             message("请先完成或取消当前绘制");return;
                         }
                         tool=drawTarget;editLayer=viewLayer;
-                        if(tool==Tool.REGION)regionBrush=brush;else roadBrush=brush;
+                        regionBrush=brush;
                         closeBenchMenu();rebuildButtons();
                     });
                 }
@@ -371,7 +362,7 @@ public class AtlasScreen extends Screen {
                     benchControl(left+half+4,top+57,half,"传送点",false,()->{editLayer=viewLayer;tool=Tool.TELEPORT;closeBenchMenu();rebuildButtons();});
                 }
                 benchControl(left,y+benchPopup.height()-22,inner,"返回选择",drawTarget==Tool.SELECT,()->{
-                    if(!pendingRegion.isEmpty()||!pendingRoad.isEmpty()){message("请先完成或取消当前绘制");return;}
+                    if(!pendingRegion.isEmpty()){message("请先完成或取消当前绘制");return;}
                     tool=Tool.SELECT;closeBenchMenu();rebuildButtons();
                 });
             }
@@ -404,7 +395,7 @@ public class AtlasScreen extends Screen {
         bench.surface=surface;closeBenchMenu();rebuildButtons();
     }
     private String sectionName(UiSection section){return switch(section){
-        case TOOLS->"地标图标";case REGIONS->"区域";case WAYPOINT->"路标";case WORKFLOW->"路网";
+        case TOOLS->"地标图标";case REGIONS->"区域";case WAYPOINT->"路标";
         case INSPECTOR->authorMode?"属性":"详情";case VIEW->"视图";case PERSONAL->"设置";case SETTINGS->"显示规则";case AI->"MCP";default->"操作";
     };}
     public static void showForAi(boolean author,String panel){
@@ -436,23 +427,8 @@ public class AtlasScreen extends Screen {
 
     // 选中态
     private AtlasPlace selectedPlace;
-    private AtlasRoad selectedRoad;
     private AtlasRegion selectedRegion;
     private AtlasWaypoint selectedWaypoint;
-    /** 选中的道路节点。 */
-    private AtlasRoadNode selectedNode;
-    /** 选中的"地点俯视图"（大型建筑的手绘俯视图元素）。 */
-    private AtlasMapImage selectedImage;
-    /** 生成俯视图的范围（方块半径），点按钮循环切换。 */
-    private int captureRadius = 128;
-    /** 地图上框选的两个角（世界坐标）。 */
-    private double rectX1;
-    private double rectZ1;
-    private double rectX2;
-    private double rectZ2;
-    private boolean hasRect;
-    /** 框选进度：0=无，1=已定第一角，2=已完成。 */
-    private int rectStage;
     private double lastMouseX;
     private double lastMouseY;
     private double centerX;
@@ -654,7 +630,7 @@ public class AtlasScreen extends Screen {
             renderDebugSwatches(graphics, 180);
         }
         // 同一"层"内的绘制顺序（从下往上）：
-        //   0 原生实景参考（作者参考）  1 作者手绘地图图层  2 区域  3 道路  4 标记/地点/路标  5 玩家箭头
+        //   实景参考与地形 → 区域 → 地标与路标 → 玩家
         renderMapContent(graphics);
         pose.popPose();
 
@@ -685,7 +661,7 @@ public class AtlasScreen extends Screen {
         return true;
     }
 
-    /** 无界面装饰的共用内容层；手持与全屏执行相同可见性和导航规则。 */
+    /** 无界面装饰的共用内容层；共用区域与路标可见性规则。 */
     protected final void renderMapContent(GuiGraphics graphics) {
         if (!AtlasAuthoring.known() || (authorMode && !AtlasAuthoring.confirmed())) {
             graphics.fill(0, 0, width, height, 0xff263a3b);
@@ -701,24 +677,15 @@ public class AtlasScreen extends Screen {
                     this.width, this.height, centerX, centerZ, pixelsPerBlock,
                     (x, z) -> (authorMode||AtlasMapSession.inside(x,z))&&elementVisible(AtlasVisibility.Kind.MARKER, null, x, z));
         }
-        var artArea=AtlasMapSession.active();
-        if(!authorMode && AtlasPresentation.usable(artArea)&&artArea.dimension().equals(dimension)&&artArea.layer()==viewLayer){
-            double[] b=artArea.bounds();
-            AtlasPresentationRenderer.draw(graphics,AtlasPresentation.texture(),AtlasPresentation.registration(),b,artArea.outline(),width,height,centerX,centerZ,pixelsPerBlock);
-        }
         if (authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0) renderSurfaceReference(graphics);
-        // 映像图已停用；旧存档字段仅作兼容保留。
         preparePlayerPlaces(mapLabels);
         renderRegions(graphics);
-        renderRoads(graphics);
         renderBrushPreview(graphics);
-        renderRoute(graphics);
-        renderPendingRect(graphics);
         renderMarkers(graphics);
         renderPlaces(graphics,mapLabels);
         renderWaypoints(graphics);
         renderPlayerArrow(graphics);
-        // Fog is composited after all map elements so the reveal also unveils roads/labels.
+        // Fog is composited after all map elements so the reveal also unveils labels.
         if(!authorMode){
             if(AtlasSettings.fogEnabled())for(var region:AtlasContent.get().regionsAt(dimension,viewLayer)){
                 if(!AtlasVisibility.regionVisible(region.id()))drawFogStamps(graphics,region);
@@ -973,7 +940,7 @@ public class AtlasScreen extends Screen {
     }
 
     /**
-     * 该坐标是否落在"未解锁区域"里——落在里面的一切（地点、道路、路标）都对玩家隐藏，
+     * 该坐标是否落在"未解锁区域"里——落在里面的一切（地点、路标）都对玩家隐藏，
      * 这样解锁前看不到区域内的地图信息，而不是只靠元素自己填的 region 字段。
      */
     private boolean hiddenByLockedRegion(double worldX, double worldZ) {
@@ -990,45 +957,10 @@ public class AtlasScreen extends Screen {
                 kind, regionId, dimension, viewLayer, worldX, worldZ);
     }
 
-    /** 某一段折线是否可见：按**该段中点**的区域归属判定（逐段口径，取代"整条按首点"）。 */
-    private boolean segmentVisible(AtlasRoad road, int segment) {
-        if (authorMode) {
-            return true;
-        }
-        // A6 第②步收尾：服务端给了这条路的逐段掩码时以掩码为准（未授权段不下发也不该画）
-        if (AtlasServerView.authoritative() && AtlasServerContent.hasMask(road.key())) {
-            return AtlasServerContent.maskAllows(road.key(), segment);
-        }
-        AtlasRegionIndex.ensure(dimension, viewLayer);
-        double[] mid = AtlasRegionIndex.midpointOf(road, segment);
-        if (mid == null) {
-            return false;
-        }
-        return elementVisible(AtlasVisibility.Kind.ROAD, AtlasRegionIndex.regionOf(road, segment), mid[0], mid[1]);
-    }
-
-    /** 整条路是否至少有一段可见。 */
-    private boolean roadVisible(AtlasRoad road) {
-        if (authorMode) {
-            return true;
-        }
-        List<double[]> points = road.points();
-        for (int segment = 0; segment + 1 < points.size(); segment++) {
-            if (segmentVisible(road, segment)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-
-    // ============================================================ 笔刷（区域 / 道路）
-
     /** 绘制方式（笔刷）。 */
     private enum Brush {
         POLY("逐点"),
         FREEHAND("手绘"),
-        LINE("直线"),
         CIRCLE("圆形"),
         RECT("矩形");
 
@@ -1040,7 +972,7 @@ public class AtlasScreen extends Screen {
     }
 
     private Brush brushForCurrentTool() {
-        return tool == Tool.REGION ? regionBrush : tool == Tool.ROAD ? roadBrush : Brush.POLY;
+        return tool == Tool.REGION ? regionBrush : Brush.POLY;
     }
 
     /** 该笔刷是不是"按住拖拽成形"（而非逐点点击）。 */
@@ -1048,9 +980,6 @@ public class AtlasScreen extends Screen {
         Brush brush = brushForCurrentTool();
         if (tool == Tool.REGION) {
             return brush == Brush.CIRCLE || brush == Brush.RECT || brush == Brush.FREEHAND;
-        }
-        if (tool == Tool.ROAD) {
-            return brush == Brush.LINE || brush == Brush.FREEHAND;
         }
         return false;
     }
@@ -1076,7 +1005,7 @@ public class AtlasScreen extends Screen {
         }
     }
 
-    /** 松手成形：复用 finishRegion / finishRoad 的校验（父区域判定、同层重叠拒绝）。 */
+    /** 松手成形：复用 finishRegion 的校验（父区域判定、同层重叠拒绝）。 */
     private void finishBrush() {
         if (!brushDragging) {
             return;
@@ -1092,15 +1021,6 @@ public class AtlasScreen extends Screen {
             pendingRegion.clear();
             pendingRegion.addAll(outline);
             finishRegion();
-        } else if (tool == Tool.ROAD) {
-            List<double[]> points = roadBrushPoints(brush);
-            if (points.size() < 2) {
-                message("这条线太短，已取消");
-                return;
-            }
-            pendingRoad.clear();
-            pendingRoad.addAll(points);
-            finishRoad();
         }
     }
 
@@ -1136,24 +1056,12 @@ public class AtlasScreen extends Screen {
         return outline;
     }
 
-    private List<double[]> roadBrushPoints(Brush brush) {
-        if (brush == Brush.LINE) {
-            return List.of(new double[]{brushStartX, brushStartZ},
-                    new double[]{brushCurrentX, brushCurrentZ});
-        }
-        if (brush == Brush.FREEHAND) {
-            return new ArrayList<>(brushTrail);
-        }
-        return List.of();
-    }
-
     /** 拖拽中的形状预览。 */
     private void renderBrushPreview(GuiGraphics graphics) {
         if (!brushDragging) {
             return;
         }
-        List<double[]> preview = tool == Tool.REGION ? regionBrushOutline(brushForCurrentTool())
-                : roadBrushPoints(brushForCurrentTool());
+        List<double[]> preview = regionBrushOutline(brushForCurrentTool());
         if (preview.size() < 2) {
             return;
         }
@@ -1161,8 +1069,6 @@ public class AtlasScreen extends Screen {
             List<double[]> closed = new ArrayList<>(preview);
             closed.add(preview.get(0));
             drawPolyline(graphics, closed, 3, 0xFF7C8C5A, false);
-        } else if (tool == Tool.ROAD) {
-            drawPolyline(graphics, preview, 3, 0xFF8C6F52, false);
         }
     }
 
@@ -1253,178 +1159,6 @@ public class AtlasScreen extends Screen {
         }
     }
 
-/** 引路：画整条路线（已走灰、未走高亮两遍画法）+ 目标标记。 */
-    private void renderRoute(GuiGraphics graphics) {
-        if (!AtlasRoute.has() || minecraft == null || minecraft.player == null) {
-            return;
-        }
-        com.biyi.atlas.map.RoadGraph.Path path = AtlasRoute.path();
-        List<double[]> points = path.points();
-        if (points.size() < 2) {
-            return;
-        }
-        int progress = Math.max(0, Math.min(points.size() - 2,
-                AtlasRoute.progressIndex(minecraft.player.getX(), minecraft.player.getZ())));
-        if (progress > 0) {
-            drawPolyline(graphics, new ArrayList<>(points.subList(0, progress + 1)), 3, 0x88909090, false);
-        }
-        List<double[]> remaining = new ArrayList<>(points.subList(progress, points.size()));
-        if (remaining.size() >= 2) {
-            drawPolyline(graphics, remaining, 5, 0xFFECEDE4, false);
-            drawPolyline(graphics, remaining, 2, 0xFF9A5049, false);   // 朱红导航
-        }
-        // 目标点：墨环
-        double[] end = points.get(points.size() - 1);
-        int ex = (int) Math.round(screenX(end[0]));
-        int ey = (int) Math.round(screenY(end[1]));
-        if (iconVisible(ex, ey)) {
-            drawInkRing(graphics, ex - 7, ey - 7, 14, 14, 0xFFD4A64A);
-        }
-    }
-
-    /** 引路 HUD：剩余距离/时间 + 下一段转向指引。 */
-    private void renderRouteHud(GuiGraphics graphics) {
-        if (!AtlasRoute.has() || minecraft == null || minecraft.player == null) {
-            return;
-        }
-        double px = minecraft.player.getX();
-        double pz = minecraft.player.getZ();
-        double remaining = AtlasRoute.remainingFrom(px, pz);
-        String line1 = "路线 → " + (AtlasRoute.targetName().isEmpty() ? "目标" : "「" + AtlasRoute.targetName() + "」")
-                + "  剩余 " + (int) remaining + " 格 · 约 " + AtlasRoute.secondsOf(remaining) + " 秒";
-        String line2 = AtlasRoute.instruction(px, pz);
-        int available = drawerOpen ? uiFrame().drawer().x()-MARGIN-8 : this.width-MARGIN*2;
-        if(available<80)return;
-        int width = Math.min(available,Math.max(this.font.width(line1), this.font.width(line2)) + 12);
-        int y = this.height - 46;
-        blitRect(graphics, MARGIN, y, MARGIN + width, y + 24, 0xCCE8D5A9);
-        graphics.drawString(this.font, trimToWidth(line1,width-12), MARGIN + 6, y + 4, 0xFF343F3E, false);
-        graphics.drawString(this.font, trimToWidth(line2,width-12), MARGIN + 6, y + 14, 0xFF586561, false);
-    }
-
-    /** 信息窗里的"规划路线 / 清除路线"按钮（单槽位切换）。 */
-    private void addRouteButton(int x, int y, int width, double worldX, double worldZ, String name) {
-        if(authorMode)return;
-        boolean sameTarget = AtlasRoute.has() && !name.isEmpty() && name.equals(AtlasRoute.targetName());
-        buttons.add(new AtlasButton(x, y, width, 16, sameTarget ? "清除路线" : "规划路线", null, () -> {
-            if (sameTarget) {
-                AtlasRoute.clear();
-                message("已清除路线");
-            } else {
-                double fromX = minecraft != null && minecraft.player != null ? minecraft.player.getX() : centerX;
-                double fromZ = minecraft != null && minecraft.player != null ? minecraft.player.getZ() : centerZ;
-                message(AtlasRoute.plan(dimension, viewLayer, fromX, fromZ, worldX, worldZ, name));
-            }
-            rebuildButtons();
-        }));
-    }
-    /** 只画"可见段"的连续区段：跨区域的路在锁区边界处自然截断，而不是整条隐藏。 */
-    private void drawVisibleRuns(GuiGraphics graphics, AtlasRoad road) {
-        List<double[]> points = road.points();
-        int segCount = points.size() - 1;
-        int runStart = -1;
-        for (int segment = 0; segment < segCount; segment++) {
-            if (segmentVisible(road, segment)) {
-                if (runStart < 0) {
-                    runStart = segment;
-                }
-            } else if (runStart >= 0) {
-                drawRun(graphics, road, points, runStart, segment);
-                runStart = -1;
-            }
-        }
-        if (runStart >= 0) {
-            drawRun(graphics, road, points, runStart, segCount);
-        }
-    }
-
-    private void drawRun(GuiGraphics graphics, AtlasRoad road, List<double[]> points, int fromSegment,
-                         int toSegmentExclusive) {
-        if (points.size() < 2) {
-            return;
-        }
-        List<double[]> source;
-        if (fromSegment == 0 && toSegmentExclusive == points.size() - 1) {
-            source = lodPoints(road);   // 整条可见：用带缓存的整条 LOD，避免每帧重复抽稀
-        } else {
-            source = com.biyi.atlas.map.RoadGeometry.simplifyPoints(
-                    new ArrayList<>(points.subList(fromSegment, toSegmentExclusive + 1)), lodEpsilonBlocks());
-        }
-        if (source.size() >= 2) {
-            int width=com.biyi.atlas.map.RoadStyle.width(road.width(),pixelsPerBlock);
-            drawPolyline(graphics,source,width+1,com.biyi.atlas.map.RoadStyle.edge(road.rgb()),road.dashed(),false);
-            drawPolyline(graphics,source,width,com.biyi.atlas.map.RoadStyle.INK,road.dashed(),false);
-        }
-    }
-
-    /** 当前缩放下"1~2 像素"对应的世界容差（LOD 用）。 */
-    private double lodEpsilonBlocks() {
-        double epsilonPx = pixelsPerBlock >= 6.0D ? 0.4D : pixelsPerBlock >= 1.5D ? 1.0D : 2.0D;
-        return epsilonPx / Math.max(0.01D, pixelsPerBlock);
-    }
-
-    /** 整条路是否与地图可视区相交（道路级 AABB 剔除，避免为视口外的线白算采样）。 */
-    private boolean roadOnScreen(AtlasRoad road) {
-        List<double[]> points = road.points();
-        if (points.isEmpty()) {
-            return false;
-        }
-        double minX = Double.MAX_VALUE;
-        double minZ = Double.MAX_VALUE;
-        double maxX = -Double.MAX_VALUE;
-        double maxZ = -Double.MAX_VALUE;
-        for (double[] point : points) {
-            minX = Math.min(minX, point[0]);
-            minZ = Math.min(minZ, point[1]);
-            maxX = Math.max(maxX, point[0]);
-            maxZ = Math.max(maxZ, point[1]);
-        }
-        if(!authorMode){
-            var area=AtlasMapSession.active();if(area==null)return false;
-            double[] b=area.bounds();if(maxX<b[0]||minX>b[2]||maxZ<b[1]||minZ>b[3])return false;
-        }
-        double left = Math.min(screenX(minX), screenX(maxX)) - 8.0D;
-        double right = Math.max(screenX(minX), screenX(maxX)) + 8.0D;
-        double top = Math.min(screenY(minZ), screenY(maxZ)) - 8.0D;
-        double bottom = Math.max(screenY(minZ), screenY(maxZ)) + 8.0D;
-        return right >= 0 && left <= this.width && bottom >= 0 && top <= this.height;
-    }
-
-    /** 作者手绘地图图层：整张 PNG 按世界坐标贴上，用 UV 裁剪只画可见部分。 */
-    private void renderMapImages(GuiGraphics graphics) {
-        for (AtlasMapImage image : AtlasContent.get().mapsAt(dimension, viewLayer)) {
-            if (!elementVisible(AtlasVisibility.Kind.IMAGE, image.region(), image.centerX(), image.centerZ())) {
-                continue;
-            }
-            double screenW = image.width() * image.blocksPerPixel() * pixelsPerBlock;
-            double screenH = image.height() * image.blocksPerPixel() * pixelsPerBlock;
-            if (screenW < 2.0D || screenH < 2.0D) {
-                continue;
-            }
-            double startX = screenX(image.originX());
-            double startY = screenY(image.originZ());
-            int clipX0 = Math.max(MARGIN, (int) Math.floor(startX));
-            int clipY0 = Math.max(MARGIN, (int) Math.floor(startY));
-            int clipX1 = Math.min(this.width - MARGIN, (int) Math.ceil(startX + screenW));
-            int clipY1 = Math.min(this.height - MARGIN, (int) Math.ceil(startY + screenH));
-            if (clipX1 <= clipX0 || clipY1 <= clipY0) {
-                continue;
-            }
-            float u = (float) ((clipX0 - startX) / screenW * image.width());
-            float v = (float) ((clipY0 - startY) / screenH * image.height());
-            int uWidth = Math.max(1, (int) Math.ceil((clipX1 - clipX0) / screenW * image.width()));
-            int vHeight = Math.max(1, (int) Math.ceil((clipY1 - clipY0) / screenH * image.height()));
-            graphics.setColor(1.0F, 1.0F, 1.0F, image.alpha() / 255.0F);
-            ResourceLocation mapTexture = textureOf(image.texture().toString());
-                graphics.blit(mapTexture, clipX0, clipY0, clipX1 - clipX0, clipY1 - clipY0,
-                    u, v, uWidth, vHeight, image.width(), image.height());
-            graphics.setColor(1.0F, 1.0F, 1.0F, 1.0F);
-            if (image.equals(selectedImage)) {
-                drawInkRing(graphics, clipX0, clipY0, clipX1 - clipX0, clipY1 - clipY0, 0xFFD4A64A);
-            }
-        }
-    }
-
     private record BiomeInfo(int base, float temperature) {
     }
 
@@ -1490,34 +1224,11 @@ public class AtlasScreen extends Screen {
         return textureSize(texture, false);
     }
 
-    /** 贴图尺寸缓存：用于把图片按世界坐标铺开。 */
-    /**
-     * 把内容里存的贴图 id 解析成可用的 ResourceLocation。
-     *
-     * <p>旧数据里写的是中文/带空格的文件名（例如 {@code textures/generated/region_鼠鼠笑脸.png}），
-     * 这种 id 在 Minecraft 里是非法的（ResourceLocation 只允许 [a-z0-9/._-]），
-     * 直接用会抛异常/贴图紫色。这里自动回退到 {@code safeName} 版本，新旧数据都能对上。</p>
-     */
-    private ResourceLocation textureOf(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return null;
-        }
-        ResourceLocation direct = ResourceLocation.tryParse(raw);
-        if (direct != null) {
-            return direct;
-        }
-        String fileName = raw.substring(raw.lastIndexOf('/') + 1);
-        String bare = fileName.endsWith(".png") ? fileName.substring(0, fileName.length() - 4) : fileName;
-        return new ResourceLocation(BiyiAtlas.MODID,
-                "textures/generated/" + LocationCapture.safeName(bare) + ".png");
-    }
     private int textureSize(ResourceLocation texture, boolean width) {
         Integer cached = IMAGE_SIZES.get(texture);
         if (cached != null) {
             return width ? (cached >> 16) & 0xFFFF : cached & 0xFFFF;
         }
-        // 动态注册的贴图（生成的俯视图 / 导入的图片 / 区域映像图）不在 ResourceManager 里，
-        // 必须先问 LocationCapture 拿注册时记下的尺寸，否则会退化成 256×256 → 映像图 UV 全错。
         int[] dynamic = LocationCapture.sizeOf(texture);
         if (dynamic != null) {
             int dw = Math.max(1, dynamic[0]);
@@ -1556,28 +1267,6 @@ public class AtlasScreen extends Screen {
             try { surfaceReference.draw(graphics, viewport(), bench.mode); }
             finally { graphics.disableScissor(); }
         }
-    }
-
-    private void renderPendingRect(GuiGraphics graphics) {
-        if (rectStage == 0) {
-            return;
-        }
-        int x1 = (int) Math.round(screenX(rectX1));
-        int z1 = (int) Math.round(screenY(rectZ1));
-        if (rectStage == 1) {
-            drawInkRing(graphics, x1 - 4, z1 - 4, 8, 8, 0xFFD4A64A);
-            return;
-        }
-        int x2 = (int) Math.round(screenX(rectX2));
-        int z2 = (int) Math.round(screenY(rectZ2));
-        int left = Math.min(x1, x2);
-        int top = Math.min(z1, z2);
-        int right = Math.max(x1, x2);
-        int bottom = Math.max(z1, z2);
-        blitRect(graphics, left, top, right, top + 1, 0xFFD4A64A);
-        blitRect(graphics, left, bottom - 1, right, bottom, 0xFFD4A64A);
-        blitRect(graphics, left, top, left + 1, bottom, 0xFFD4A64A);
-        blitRect(graphics, right - 1, top, right, bottom, 0xFFD4A64A);
     }
 
     /** 简化版 autotile：只处理"这一侧邻块地形不同"，画一条手绘墨线。 */
@@ -1619,60 +1308,7 @@ public class AtlasScreen extends Screen {
     }
 
     /** 章节区域：淡填充 + 墨线边界；未解锁时按作者设置画虚线暗边并标注"未解锁"。 */
-    /**
-     * 选"当前该显示哪张映像图"：视野内**能完整看到的最大区域**（面积最大者）。
-     *
-     * <p>对应三条规则：缩到能看全大区域 → 大区域图；放大到能看全小区域 → 小区域图；再放大（都看不全）→ 都不显示。</p>
-     */
-    private String chooseImageryRegion() {
-        double halfW = this.width / 2.0D / Math.max(0.01D, pixelsPerBlock);
-        double halfH = this.height / 2.0D / Math.max(0.01D, pixelsPerBlock);
-        double viewMinX = centerX - halfW;
-        double viewMaxX = centerX + halfW;
-        double viewMinZ = centerZ - halfH;
-        double viewMaxZ = centerZ + halfH;
-        String best = null;
-        double bestArea = -1.0D;
-        for (AtlasRegion region : AtlasContent.get().regionsAt(dimension, viewLayer)) {
-            if (region.image() == null || region.image().isEmpty()) {
-                continue;
-            }
-            if (!authorMode && !AtlasUnlocks.isVisible(region.id())) {
-                continue;
-            }
-            double[] bounds = region.bounds();
-            boolean fullyVisible = bounds[0] >= viewMinX && bounds[2] <= viewMaxX
-                    && bounds[1] >= viewMinZ && bounds[3] <= viewMaxZ;
-            if (!fullyVisible) {
-                continue;
-            }
-            double area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]);
-            if (area > bestArea) {
-                bestArea = area;
-                best = region.id();
-            }
-        }
-        return best;
-    }
-
-    /** 映像图在世界里的绘制范围（按"缩放 + 偏移"调整，仍按区域多边形裁剪）。 */
-    private double[] imageryExtent(AtlasRegion region) {
-        double[] bounds = region.bounds();
-        double[] transform = AtlasContent.get().imageTransform(region.id());
-        double scale = transform == null ? 1.0D : transform[0];
-        double offsetX = transform == null ? 0.0D : transform[1];
-        double offsetZ = transform == null ? 0.0D : transform[2];
-        double cx = (bounds[0] + bounds[2]) / 2.0D;
-        double cz = (bounds[1] + bounds[3]) / 2.0D;
-        double halfW = (bounds[2] - bounds[0]) / 2.0D * scale;
-        double halfH = (bounds[3] - bounds[1]) / 2.0D * scale;
-        return new double[]{cx - halfW + offsetX, cz - halfH + offsetZ,
-                cx + halfW + offsetX, cz + halfH + offsetZ};
-    }
-
     private void renderRegions(GuiGraphics graphics) {
-        // 映像图"按视野呈现"：只画**当前视野内能完整看到的最大区域**的映像图。
-        // 缩到能看全大区域 → 画大区域图；放大到能看全小区域 → 画小区域图；再放大 → 都不画。
         for (AtlasRegion region : AtlasContent.get().regionsAt(dimension, viewLayer)) {
             boolean unlocked = AtlasUnlocks.isVisible(region.id());
             if (authorMode && selectedRegion != null && selectedRegion.id().equals(region.id())) {
@@ -1850,50 +1486,6 @@ public class AtlasScreen extends Screen {
         }
     }
 
-    /** 道路：沿折线铺小方块画出来；虚线按固定间隔跳点。 */
-    private void renderRoads(GuiGraphics graphics) {
-        for (AtlasRoad road : AtlasContent.get().roadsAt(dimension, viewLayer)) {
-            if(!roadOnScreen(road))continue;
-            if (!roadVisible(road)) {
-                continue;
-            }
-            if (!authorMode && blitBudget <= 0) {
-                break;   // 预算耗尽：剩余道路本帧不画
-            }
-            if (!roadOnScreen(road)) {
-                continue;   // 道路级视口剔除
-            }
-            drawVisibleRuns(graphics, road);
-            // 节点标记（岔口/端点/交界/锚点）
-            if (pixelsPerBlock >= 0.35D && (authorMode || AtlasSettings.showNodesToPlayers())) {
-                List<double[]> roadPoints = road.points();
-                for (AtlasRoadNode node : road.nodes()) {
-                    if (node.index() < 0 || node.index() >= roadPoints.size()) {
-                        continue;
-                    }
-                    if (!authorMode && !segmentVisible(road,
-                            Math.min(node.index(), Math.max(0, roadPoints.size() - 2)))) {
-                        continue;   // 所在段不可见 → 节点也不画（点选同样跳过）
-                    }
-                    double[] point = roadPoints.get(node.index());
-                    int nx = (int) Math.round(screenX(point[0]));
-                    int ny = (int) Math.round(screenY(point[1]));
-                    if (!iconVisible(nx, ny)) {
-                        continue;
-                    }
-                    blitRect(graphics, nx - 3, ny - 3, nx + 4, ny + 2, 0xFF343F3E);
-                    blitRect(graphics, nx - 2, ny - 2, nx + 3, ny + 1, 0xFFE1E5DF);
-                    if (selectedNode != null && selectedNode.id().equals(node.id())) {
-                        drawInkRing(graphics, nx - 6, ny - 6, 12, 12, 0xFFD4A64A);
-                    }
-                }
-            }
-        }
-        if (!pendingRoad.isEmpty()) {
-            drawPolyline(graphics, pendingRoad, 3, 0xCC3F7FBF, true);
-        }
-    }
-
     private void drawPolyline(GuiGraphics graphics, List<double[]> points, int width, int argb, boolean dashed) {
         drawPolyline(graphics, points, width, argb, dashed, false);
     }
@@ -1946,29 +1538,6 @@ public class AtlasScreen extends Screen {
             graphics.setColor(1, 1, 1, 1);
         }
     }
-    /** 渲染 LOD：按缩放给一个**屏幕像素容差**，换算成世界容差后抽稀（带缓存，按修订号+缩放档失效）。 */
-    private List<double[]> lodPoints(AtlasRoad road) {
-        double epsilonPx = pixelsPerBlock >= 6.0D ? 0.4D : pixelsPerBlock >= 1.5D ? 1.0D : 2.0D;
-        double epsilonBlocks = epsilonPx / Math.max(0.01D, pixelsPerBlock);
-        if (epsilonBlocks <= 0.05D) {
-            return road.points();
-        }
-        int revision = AtlasContent.get().contentRevision();
-        int zoomBucket = (int) Math.round(Math.log(Math.max(0.01D, pixelsPerBlock)) / Math.log(1.6D));
-        if (revision != lodCacheRevision || zoomBucket != lodCacheZoomBucket) {
-            lodCache.clear();
-            lodCacheRevision = revision;
-            lodCacheZoomBucket = zoomBucket;
-        }
-        String key = road.key() + "|" + zoomBucket;
-        List<double[]> cached = lodCache.get(key);
-        if (cached == null) {
-            cached = com.biyi.atlas.map.RoadGeometry.simplifyPoints(road.points(), epsilonBlocks);
-            lodCache.put(key, cached);
-        }
-        return cached;
-    }
-
     /** 地点 / 传送点：图标 + 名称，追踪中的加一圈高亮。 */
     protected List<AtlasPlace> mapPlaces(ResourceLocation dim,int layer){
         return authorMode?AtlasContent.get().placesAt(dim,layer):PlayerMarkers.at(dim,layer);
@@ -2043,26 +1612,6 @@ public class AtlasScreen extends Screen {
         }
     }
 
-    /** 作者模式的工具栏：当前工具高亮，底部列出快捷键。 */
-    private void renderAuthorToolbar(GuiGraphics graphics, int left, int top) {
-        int y = top + 40;
-        for (Tool candidate : Tool.values()) {
-            boolean active = candidate == tool;
-            int color = active ? 0xFF8C4A44 : 0xFF65716C;
-            String line = (candidate.ordinal() + 1) + " " + candidate.label;
-            graphics.drawString(this.font, line, left + 12, y, color, false);
-            if (active) {
-                graphics.drawString(this.font, "◀", left + 4, y, color, false);
-            }
-            y += 12;
-        }
-        int extra = y + 4;
-        graphics.drawString(this.font, "R " + (AtlasRoadRecorder.isRecording() ? "结束记录" : "开始记录轨迹"),
-                left + 12, extra, 0xFF65716C, false);
-        graphics.drawString(this.font, "E 导出内容", left + 12, extra + 12, 0xFF65716C, false);
-        graphics.drawString(this.font, "Shift+右键 删除元素", left + 12, extra + 24, 0xFF65716C, false);
-    }
-
     private void drawMapLabel(GuiGraphics g,String text,int x,int y,int color){
         boolean reference = authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0;
         if (reference && (color == 0xFF48514A || color == 0xFF343F3E)) color = AtlasMapChrome.TEXT;
@@ -2105,8 +1654,8 @@ public class AtlasScreen extends Screen {
             }
             boolean currentWorld=minecraft.level!=null&&dimension.equals(minecraft.level.dimension().location());
             String source=bench.sourceStatus(viewLayer,currentWorld);
-            boolean drawing = tool == Tool.REGION || tool == Tool.ROAD;
-            var points = tool == Tool.REGION ? pendingRegion : pendingRoad;
+            boolean drawing = tool == Tool.REGION;
+            var points = pendingRegion;
             if(currentWorld&&viewLayer==0)
                 source+="   /   X "+(int)Math.floor(centerX)+"   Z "+(int)Math.floor(centerZ);
             String editing = drawing ? tool.label+" · "+brushForCurrentTool().label+
@@ -2123,7 +1672,7 @@ public class AtlasScreen extends Screen {
         String scale=(authorMode?AtlasAiBridge.connectionBadge()+" · ":"")+String.format("×%.2f",pixelsPerBlock);
         g.drawString(font,scale,this.width-font.width(scale)-18,16,0xFF65716C,false);
         String footer=authorMode ? switch(tool) {
-            case REGION, ROAD -> brushIsDrag() ? tool.label + " · 右键拖动成形" :
+            case REGION -> brushIsDrag() ? tool.label + " · 右键拖动成形" :
                     tool.label + " · 右键加点 · 回车完成 · Esc 取消";
             case SELECT -> vertexEditRegion == null ? "点选对象 · E 编辑属性 · Ctrl+Z 撤销" : "拖动顶点 · 点边插点 · Shift 点顶点删除";
             default -> tool.label + " · 右键操作";
@@ -2279,7 +1828,7 @@ public class AtlasScreen extends Screen {
                 return true;
             }
         }
-        // 笔刷：右键按下开始拖拽成形，松手生成（区域圆形/矩形/手绘、道路直线/手绘）
+        // 笔刷：右键按下开始拖拽成形，松手生成（区域圆形/矩形/手绘）
         if (authorMode && button == 1 && brushIsDrag()) {
             beginBrush(hoverWorldX, hoverWorldZ);
             return true;
@@ -2299,24 +1848,7 @@ public class AtlasScreen extends Screen {
             switch (authorMode ? tool : Tool.SELECT) {
                 case PLACE -> addPlace(worldX, worldZ, AtlasPlace.TYPE_POI);
                 case TELEPORT -> addPlace(worldX, worldZ, AtlasPlace.TYPE_TELEPORT);
-                case ROAD -> addRoadPoint(worldX, worldZ);
                 case REGION -> addRegionPoint(worldX, worldZ);
-                case NODE -> insertNodeOnSelectedRoad(worldX, worldZ);
-                case RECT -> {
-                    if (rectStage == 0) {
-                        rectX1 = worldX;
-                        rectZ1 = worldZ;
-                        rectStage = 1;
-                        message("已定第一个角，再点对角");
-                    } else {
-                        rectX2 = worldX;
-                        rectZ2 = worldZ;
-                        rectStage = 2;
-                        hasRect = true;
-                        message("框选完成：点「生成(框选)」或「旅行图(框选)」");
-                    }
-                    rebuildButtons();
-                }
                 case WAYPOINT -> addWaypoint(worldX, worldZ);
                 case AUTHOR_WAYPOINT -> addPlace(worldX, worldZ, npcBrush?AtlasPlace.TYPE_NPC:AtlasPlace.TYPE_MARKER);
                 case UNLOCK -> toggleRegionAt(worldX, worldZ);
@@ -2333,7 +1865,7 @@ public class AtlasScreen extends Screen {
                 ||benchPopup!=null&&benchPopup.contains(mouseX,mouseY)||(authorMode && mouseY >= height-30);
     }
 
-    /** 图鉴魔杖要用的"最近选中的区域"。 */
+    /** 最近选中的区域。 */
     private static AtlasRegion lastSelectedRegion;
 
     /** 原生实景参考（作者画区域时的参考底图，只显示不写入）。 */
@@ -2347,8 +1879,8 @@ public class AtlasScreen extends Screen {
     }
 
     private boolean hasSelection() {
-        return selectedPlace != null || selectedRoad != null || selectedRegion != null
-                || selectedWaypoint != null || selectedImage != null || selectedNode != null;
+        return selectedPlace != null || selectedRegion != null
+                || selectedWaypoint != null;
     }
 
     /** 点选：最近的元素成为选中项（不显示白色块，用墨色描边表示选中）。 */
@@ -2371,54 +1903,6 @@ public class AtlasScreen extends Screen {
             if(hits.size()>1)message("重叠 "+hits.size()+" 个路标 · 再点切换");
         }
         if (selectedPlace == null && selectedWaypoint == null) {
-            // 节点优先于道路（命中半径 10）：玩家侧默认不可选（节点是作者的编辑辅助）
-            double bestNode = 10.0D;
-            if (authorMode || AtlasSettings.showNodesToPlayers()) {
-            for (AtlasRoad road : AtlasContent.get().roadsAt(dimension, viewLayer)) {
-                if (!roadVisible(road)) {
-                    continue;
-                }
-                for (AtlasRoadNode node : road.nodes()) {
-                    if (node.index() < 0 || node.index() >= road.points().size()) {
-                        continue;
-                    }
-                    if (!segmentVisible(road, Math.min(node.index(), Math.max(0, road.points().size() - 2)))) {
-                        continue;   // 逐段可见性：锁区内的节点不可选中
-                    }
-                    double[] point = road.points().get(node.index());
-                    double distance = Math.hypot(screenX(point[0]) - mouseX, screenY(point[1]) - mouseY);
-                    if (distance <= bestNode) {
-                        bestNode = distance;
-                        selectedNode = node;
-                        selectedRoad = road;
-                    }
-                }
-            }
-            if (selectedNode != null) {
-                rebuildButtons();
-                return;
-            }
-            }   // 节点默认不显示给玩家：关闭节点命中作用域
-            for (AtlasRoad road : AtlasContent.get().roadsAt(dimension, viewLayer)) {
-                if (!roadVisible(road)) {
-                    continue;
-                }
-                List<double[]> points = road.points();
-                for (int i = 0; i + 1 < points.size(); i++) {
-                    if (!segmentVisible(road, i)) {
-                        continue;   // 逐段可见性：看不见的段不能点中
-                    }
-                    double distance = distanceToSegment(mouseX, mouseY,
-                            screenX(points.get(i)[0]), screenY(points.get(i)[1]),
-                            screenX(points.get(i + 1)[0]), screenY(points.get(i + 1)[1]));
-                    if (distance <= 6.0D) {
-                        selectedRoad = road;
-                        // 注意：这里必须重建按钮，否则按钮列表会停留在上一次选中项（曾经因此"道路显示区域按钮"）
-                        rebuildButtons();
-                        return;
-                    }
-                }
-            }
             double worldX = MapViewport.unproject(mouseX, centerX, width, pixelsPerBlock);
             double worldZ = MapViewport.unproject(mouseY, centerZ, height, pixelsPerBlock);
             AtlasRegion region = AtlasContent.get().regionInnermostAt(dimension, viewLayer, worldX, worldZ);
@@ -2431,26 +1915,11 @@ public class AtlasScreen extends Screen {
         rebuildButtons();
     }
 
-    private double distanceToSegment(double px, double py, double x1, double y1, double x2, double y2) {
-        double dx = x2 - x1;
-        double dy = y2 - y1;
-        double lengthSq = dx * dx + dy * dy;
-        if (lengthSq < 1.0E-6D) {
-            return Math.hypot(px - x1, py - y1);
-        }
-        double t = Math.max(0.0D, Math.min(1.0D, ((px - x1) * dx + (py - y1) * dy) / lengthSq));
-        return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-    }
-
     private void deleteSelection() {
         if (selectedPlace != null) {
             AtlasContent.get().removePlace(selectedPlace);
             message("已删除地点：" + selectedPlace.name());
             selectedPlace = null;
-        } else if (selectedRoad != null) {
-            AtlasContent.get().removeRoad(selectedRoad);
-            message("已删除道路：" + selectedRoad.name());
-            selectedRoad = null;
         } else if (selectedRegion != null) {
             AtlasRegion target = selectedRegion;
             // 级联删除**全部后代**（不只一层），并清理所有引用 + 写墓碑
@@ -2475,10 +1944,6 @@ public class AtlasScreen extends Screen {
             AtlasStorage.markDirty();
             message("已删除路标：" + selectedWaypoint.name());
             selectedWaypoint = null;
-        } else if (selectedImage != null) {
-            message("已删除地点图：" + selectedImage.name());
-            AtlasContent.get().removeMapImage(selectedImage);
-            selectedImage = null;
         }
         AtlasContent.get().saveAuthored();
         AtlasStorage.flush();
@@ -2499,7 +1964,7 @@ public class AtlasScreen extends Screen {
     public void init() {
         if (this instanceof EditorAtlasScreen editor && editor.canResume()) {
             var draft = suspended.take(minecraft.level, minecraft.getConnection());
-            if (draft != null && pendingRoad.isEmpty() && pendingRegion.isEmpty()) {
+            if (draft != null && pendingRegion.isEmpty()) {
                 dimension = new ResourceLocation(draft.dimension());
                 rebuildDimensionOrder();
                 viewLayer = editLayer = draft.layer();
@@ -2508,8 +1973,6 @@ public class AtlasScreen extends Screen {
                 pixelsPerBlock = draft.scale();
                 tool = Tool.valueOf(draft.tool());
                 regionBrush = Brush.valueOf(draft.regionBrush());
-                roadBrush = Brush.valueOf(draft.roadBrush());
-                pendingRoad.addAll(draft.road());
                 pendingRegion.addAll(draft.region());
             }
         }
@@ -2557,16 +2020,14 @@ public class AtlasScreen extends Screen {
     }
 
     private AtlasRegion viewArea;
-    private AtlasRegion imageAdjustRegion;
 
     /** 删除区域二次确认（有子区域时）。 */
     private String confirmRegionDelete;
     private AtlasRegion vertexEditRegion;
     private int vertexDragIndex = -1;
     private List<double[]> vertexDragOutline;
-    /** 笔刷（区域/道路绘制方式）与拖拽绘制状态。 */
+    /** 笔刷（区域绘制方式）与拖拽绘制状态。 */
     private Brush regionBrush = Brush.POLY;
-    private Brush roadBrush = Brush.POLY;
     private boolean brushDragging;
     private double brushStartX;
     private double brushStartZ;
@@ -2574,15 +2035,8 @@ public class AtlasScreen extends Screen {
     private double brushCurrentZ;
     private final List<double[]> brushTrail = new ArrayList<>();
 
-    /** 可滚动列表的滚动位置（键：palette / road / region）——元素多了也能翻。 */
-    /** 本帧剩余 blit 预算（防止路网一多就掉帧）。 */
     private int blitBudget;
     private static final int BLIT_BUDGET_PER_FRAME = 6000;
-    /** 渲染 LOD 缓存：roadKey|epsilon → 抽稀后的点（按修订号与缩放档失效）。 */
-    private final Map<String, List<double[]>> lodCache = new HashMap<>();
-    private int lodCacheRevision = Integer.MIN_VALUE;
-    private int lodCacheZoomBucket = Integer.MIN_VALUE;
-    /** 底部分页面板当前页（放置 / 路网 / 区域）。 */
     private void setCenter(double x, double z) {
         centerX = x;
         centerZ = z;
@@ -2731,14 +2185,8 @@ public class AtlasScreen extends Screen {
         return result + "…";
     }
 
-    /** 选中项一致性：避免"节点选中但线路引用失效"这类组合导致渲染/回调出问题。 */
     /** 设置面板里的一个开关按钮（选中态表示"开"）。 */
-    private void normalizeSelection() {        if (selectedNode != null && selectedRoad == null) {
-            selectedNode = null;
-        }
-    }
     private void rebuildButtons() {
-        normalizeSelection();
         buttons.clear();
         if(this instanceof EditorAtlasScreen editor){
             editor.rememberView(dimension);
@@ -2747,7 +2195,6 @@ public class AtlasScreen extends Screen {
                 switch(drawerSection){
                     case TOOLS -> addIconPalette();
                     case VIEW -> addViewControls();
-                    case WORKFLOW -> addRoadControls();
                     case SETTINGS -> addRuleControls();
                     default -> {}
                 }
@@ -2786,44 +2233,9 @@ public class AtlasScreen extends Screen {
         drawerAction("下一层",()->changeViewLayer(-1));
     }
 
-    private void addRoadControls(){
-        drawerAction("沿途记录 · R 结束",()->{AtlasRoadRecorder.start();minecraft.setScreen(null);});
-        drawerAction("检查道路",()->{
-            var issues=AtlasContent.get().checkRoads(dimension,viewLayer);
-            message(issues.isEmpty()?"道路检查通过":issues.size()+" 项 · "+issues.get(0));
-        });
-        drawerAction("缝合端点 · 2 格",()->{
-            int n=AtlasContent.get().stitchCloseNodes(dimension,viewLayer,2.0D);
-            if(n>0)AtlasContent.get().saveAuthored();
-            message("缝合 "+n+" 处端点");rebuildButtons();
-        });
-        drawerAction("生成交叉岔口",()->{
-            int n=com.biyi.atlas.map.RoadGeometry.generateJunctions(dimension,viewLayer,2.0D);
-            message("新增 "+n+" 处岔口");rebuildButtons();
-        });
-        drawerAction("吸附端点 · 3 格",()->{
-            int n=com.biyi.atlas.map.RoadGeometry.snapEndpoints(dimension,viewLayer,3.0D);
-            message("吸附 "+n+" 处端点");rebuildButtons();
-        });
-        drawerAction("简化折线 · 0.5 格",()->{
-            int n=com.biyi.atlas.map.RoadGeometry.simplifyAll(dimension,viewLayer,.5D);
-            message("移除 "+n+" 个顶点");rebuildButtons();
-        });
-        for(var road:AtlasContent.get().roadsAt(dimension,viewLayer)){
-            if(road.points().isEmpty())continue;
-            drawerAction(road.name()+" · "+road.points().size()+" 点",()->{
-                clearSelection();selectedRoad=road;tool=Tool.SELECT;
-                var point=road.points().get(0);
-                setCenter(point[0],point[1]);drawerSection=UiSection.INSPECTOR;drawerScroll=0;rebuildButtons();
-            });
-        }
-    }
-
     private void addRuleControls(){
-        rule("未解锁隐藏道路",AtlasSettings.lockRoads(),AtlasSettings::toggleLockRoads);
         rule("未解锁隐藏路标",AtlasSettings.lockWaypoints(),AtlasSettings::toggleLockWaypoints);
         rule("未解锁隐藏地点",AtlasSettings.lockPlaces(),AtlasSettings::toggleLockPlaces);
-        rule("玩家可见道路节点",AtlasSettings.showNodesToPlayers(),AtlasSettings::toggleShowNodesToPlayers);
     }
     private void rule(String label,boolean value,Runnable update){
         drawerAction(label+" · "+(value?"开":"关"),()->{update.run();AtlasSettings.save();rebuildButtons();});
@@ -2834,7 +2246,7 @@ public class AtlasScreen extends Screen {
 
     protected final void moveEditHistory(boolean redo){
         if(!authorMode||!AtlasAuthoring.confirmed())return;
-        if(!pendingRoad.isEmpty()||!pendingRegion.isEmpty()){
+        if(!pendingRegion.isEmpty()){
             message("请先完成或取消正在绘制的线条/区域，再撤销编辑");return;
         }
         try{
@@ -2847,19 +2259,13 @@ public class AtlasScreen extends Screen {
 
     private void clearSelection() {
         selectedPlace = null;
-        selectedRoad = null;
         selectedRegion = null;
         selectedWaypoint = null;
-        selectedImage = null;
-        selectedNode = null;
     }
 
     private void clearSelectionExcept(Object keep) {
         if (keep != selectedPlace) {
             selectedPlace = null;
-        }
-        if (keep != selectedRoad) {
-            selectedRoad = null;
         }
         if (keep != selectedRegion) {
             selectedRegion = null;
@@ -2867,38 +2273,12 @@ public class AtlasScreen extends Screen {
         if (keep != selectedWaypoint) {
             selectedWaypoint = null;
         }
-        if (keep != selectedImage) {
-            selectedImage = null;
-        }
-        if (keep != selectedNode) {
-            selectedNode = null;
-        }
     }
 
     /** 打开"编辑信息"界面：改名字、改描述。 */
     private void openEditForSelection() {
         // 只有作者地图魔杖打开的地图才能编辑（玩家侧完全隐藏）
         if (!authorMode) {
-            return;
-        }
-        if (selectedImage != null) {
-            AtlasMapImage target = selectedImage;
-            minecraft.setScreen(new AtlasEditScreen(this, "编辑地点图",
-                    List.of("像素 " + target.width() + "×" + target.height(),
-                            "左上角 X " + (int) target.originX() + "  Z " + (int) target.originZ()),
-                    List.of(new AtlasEditScreen.TextInput("名称", target.name()),
-                            new AtlasEditScreen.TextInput("描述", target.description())),
-                    List.of(
-                            new AtlasEditScreen.Cycle("层级",
-                                    () -> String.valueOf(currentImage(target.id()).layer()),
-                                    () -> cycleImageLayer(target.id())),
-                            new AtlasEditScreen.Cycle("每像素方块",
-                                    () -> String.format("%.1f", currentImage(target.id()).blocksPerPixel()),
-                                    () -> cycleImageScale(target.id())),
-                            new AtlasEditScreen.Cycle("透明度",
-                                    () -> String.valueOf(currentImage(target.id()).alpha()),
-                                    () -> cycleImageAlpha(target.id()))),
-                    values -> updateImage(target.id(), values.get("名称"), values.get("描述"))));
             return;
         }
         if (selectedWaypoint != null) {
@@ -2919,27 +2299,6 @@ public class AtlasScreen extends Screen {
         }
         if (selectedPlace != null && this instanceof EditorAtlasScreen editor) {
             minecraft.setScreen(new MarkerEditScreen(editor,selectedPlace));
-            return;
-        }
-        if (selectedRoad != null) {
-            AtlasRoad target = selectedRoad;
-            minecraft.setScreen(new AtlasEditScreen(this, "编辑道路",
-                    List.of("顶点 " + target.points().size() + " 个"),
-                    List.of(new AtlasEditScreen.TextInput("名称", target.name())),
-                    List.of(
-                            new AtlasEditScreen.Cycle("层级",
-                                    () -> String.valueOf(currentRoad(target).layer()),
-                                    () -> cycleRoadLayer(target)),
-                            new AtlasEditScreen.Cycle("宽度",
-                                    () -> String.valueOf(currentRoad(target).width()),
-                                    () -> cycleRoadWidth(target)),
-                            new AtlasEditScreen.Cycle("线型",
-                                    () -> currentRoad(target).dashed() ? "虚线" : "实线",
-                                    () -> toggleRoadDashed(target))),
-                    values -> {
-                        AtlasRoad current = currentRoad(target);
-                        replaceRoad(current, current.withName(values.get("名称")));
-                    }));
             return;
         }
         if (selectedRegion != null) {
@@ -2990,31 +2349,9 @@ public class AtlasScreen extends Screen {
         return region == null ? selectedRegion : region;
     }
 
-    private AtlasRoad currentRoad(AtlasRoad road) {
-        if (road == null) {
-            return null;
-        }
-        // 按 key（= 稳定 id）查回；只有旧数据没有 id 时才退回按名字
-        AtlasRoad byKey = AtlasContent.get().roadByKey(road.key());
-        if (byKey != null) {
-            return byKey;
-        }
-        AtlasRoad byName = AtlasContent.get().roadByName(road.name());
-        return byName == null ? road : byName;
-    }
-
     private AtlasWaypoint currentWaypoint(AtlasWaypoint waypoint) {
         AtlasWaypoint current = AtlasStorage.get(dimension).findWaypoint(waypoint);
         return current == null ? waypoint : current;
-    }
-
-    private AtlasMapImage currentImage(String id) {
-        for (AtlasMapImage image : AtlasContent.get().mapsAt(dimension, viewLayer)) {
-            if (image.id().equals(id)) {
-                return image;
-            }
-        }
-        return selectedImage;
     }
 
     private AtlasRegion withRegion(AtlasRegion region, String name, String labelText, String unlockId,
@@ -3040,14 +2377,6 @@ public class AtlasScreen extends Screen {
         rebuildButtons();
     }
 
-    private void replaceRoad(AtlasRoad oldRoad, AtlasRoad newRoad) {
-        AtlasContent.get().removeRoad(oldRoad);
-        AtlasContent.get().addRoad(newRoad);
-        selectedRoad = newRoad;
-        AtlasContent.get().saveAuthored();
-        rebuildButtons();
-    }
-
     protected final void updateWaypoint(AtlasWaypoint oldWaypoint, String name, String description) {
         AtlasWaypoint updated = new AtlasWaypoint(name, oldWaypoint.type(), oldWaypoint.layer(),
                 oldWaypoint.x(), oldWaypoint.z(), oldWaypoint.icon(), description);
@@ -3057,38 +2386,6 @@ public class AtlasScreen extends Screen {
         AtlasStorage.flush();
         rebuildButtons();
         message("已保存路标信息");
-    }
-
-    private void updateImage(String id, String name, String description) {
-        AtlasMapImage target = currentImage(id);
-        AtlasContent.get().addMapImage(new AtlasMapImage(target.id(), target.dimension(), target.layer(),
-                target.region(), target.texture(), target.originX(), target.originZ(), target.width(),
-                target.height(), target.blocksPerPixel(), target.alpha(), name, description));
-        AtlasContent.get().saveAuthored();
-        selectedImage = currentImage(id);
-        rebuildButtons();
-        message("已保存地点图信息");
-    }
-
-    private String imageLabel(String path) {
-        if (path == null || path.isEmpty()) {
-            return "（无）";
-        }
-        int index = path.lastIndexOf('/');
-        return index >= 0 ? path.substring(index + 1) : path;
-    }
-
-    private void cycleRegionImage(String id) {
-        AtlasRegion region = currentRegion(id);
-        List<String> options = new ArrayList<>();
-        options.add("");
-        for (AtlasMapImage image : AtlasContent.get().mapsAt(dimension, viewLayer)) {
-            options.add(image.texture().toString());
-        }
-        int index = options.indexOf(region.image());
-        String next = options.get((index + 1) % options.size());
-        applyRegion(withRegion(region, region.name(), region.labelText(), region.unlockId(), next));
-        message("区域映像图：" + imageLabel(next));
     }
 
     private void toggleRegionOutline(String id) {
@@ -3119,7 +2416,6 @@ public class AtlasScreen extends Screen {
         List<String> affected = new ArrayList<>();
         for (var child : content.childrenOf(id)) affected.add(child.name());
         for (var place : content.placesAt(dimension)) if (id.equals(place.region())) affected.add(place.name());
-        for (var road : content.roadsAt(dimension)) if (id.equals(road.region())) affected.add(road.name());
         var form = minecraft.screen;
         if (next.isEmpty() && !region.localFloors().isEmpty()) { message("移为顶层之前，请先在属性里移除局部楼层"); return; }
         String destination = next.isEmpty() ? "顶层" : content.regionById(next).name();
@@ -3189,73 +2485,6 @@ public class AtlasScreen extends Screen {
         AtlasStorage.flush();
     }
 
-    private void cycleRoadLayer(AtlasRoad road) {
-        AtlasRoad current = currentRoad(road);
-        replaceRoad(current, current.withLayer(current.layer() + 1));
-    }
-
-    private void cycleRoadWidth(AtlasRoad road) {
-        AtlasRoad current = currentRoad(road);
-        int next = current.width() >= 8 ? 2 : current.width() + 2;
-        replaceRoad(current, current.withWidth(next));
-    }
-
-    private void toggleRoadDashed(AtlasRoad road) {
-        AtlasRoad current = currentRoad(road);
-        replaceRoad(current, current.withDashed(!current.dashed()));
-    }
-
-    private void cycleImageLayer(String id) {
-        AtlasMapImage target = currentImage(id);
-        AtlasContent.get().addMapImage(new AtlasMapImage(target.id(), target.dimension(),
-                target.layer() + 1, target.region(), target.texture(), target.originX(), target.originZ(),
-                target.width(), target.height(), target.blocksPerPixel(), target.alpha(), target.name(),
-                target.description()));
-        AtlasContent.get().saveAuthored();
-        selectedImage = currentImage(id);
-    }
-
-    private void cycleImageScale(String id) {
-        AtlasMapImage target = currentImage(id);
-        double next = target.blocksPerPixel() >= 16 ? 1 : target.blocksPerPixel() * 2;
-        AtlasContent.get().addMapImage(new AtlasMapImage(target.id(), target.dimension(), target.layer(),
-                target.region(), target.texture(), target.originX(), target.originZ(), target.width(),
-                target.height(), next, target.alpha(), target.name(), target.description()));
-        AtlasContent.get().saveAuthored();
-        selectedImage = currentImage(id);
-    }
-
-    private void cycleImageAlpha(String id) {
-        AtlasMapImage target = currentImage(id);
-        int next = target.alpha() >= 255 ? 96 : Math.min(255, target.alpha() + 64);
-        AtlasContent.get().addMapImage(new AtlasMapImage(target.id(), target.dimension(), target.layer(),
-                target.region(), target.texture(), target.originX(), target.originZ(), target.width(),
-                target.height(), target.blocksPerPixel(), next, target.name(), target.description()));
-        AtlasContent.get().saveAuthored();
-        selectedImage = currentImage(id);
-    }
-
-    /** 把选中的图片文件挂到区域上作为"区域映像图"。 */
-    private void attachRegionImage(String regionId, java.nio.file.Path file) {
-        String base = file.getFileName().toString().replaceAll("(?i)\\.(png|jpg|jpeg)$", "");
-        ResourceLocation texture = new ResourceLocation(BiyiAtlas.MODID,
-                "textures/generated/region_" + LocationCapture.safeName(base) + ".png");
-        java.nio.file.Path copy = LocationCapture.locationDir()
-                .resolve("region_" + LocationCapture.safeName(base) + ".png");
-        try {
-            java.nio.file.Files.createDirectories(copy.getParent());
-            java.nio.file.Files.copy(file, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            LocationCapture.register(texture, copy);
-        } catch (java.io.IOException e) {
-            message("复制图片失败：" + e.getMessage());
-            return;
-        }
-        AtlasRegion region = currentRegion(regionId);
-        applyRegion(withRegion(region, region.name(), region.labelText(), region.unlockId(),
-                texture.toString()));
-        message("区域映像图已设为：" + base);
-    }
-
     /** 生成一张绑定该区域的许可证（由服务端发放）。 */
     private void requestLicense(String regionId) {
         AtlasNetwork.sendGiveLicense(regionId);
@@ -3286,12 +2515,6 @@ public class AtlasScreen extends Screen {
             replacePlace(target,moved);
             message("路标已移动到层 "+nextLayer);
             return;
-        } else if (selectedRoad != null) {
-            AtlasRoad target = selectedRoad;
-            AtlasRoad moved = target.withLayer(target.layer() + delta);
-            AtlasContent.get().removeRoad(target);
-            AtlasContent.get().addRoad(moved);
-            selectedRoad = moved;
         } else if (selectedWaypoint != null) {
             AtlasWaypoint target = selectedWaypoint;
             AtlasWaypoint moved = new AtlasWaypoint(target.name(), target.type(), target.layer() + delta,
@@ -3304,12 +2527,9 @@ public class AtlasScreen extends Screen {
             message("路标已移动到层 " + moved.layer());
             return;
         } else {
-            message("只有地点/道路/路标能换层");
+            message("只有地标和路标能换层");
             return;
         }
-        AtlasContent.get().saveAuthored();
-        rebuildButtons();
-        message("已移动到层 " + editLayer);
     }
 
     private void changeViewLayer(int delta) {
@@ -3469,11 +2689,9 @@ public class AtlasScreen extends Screen {
         return depth;
     }
     private void cancelDrawing() {
-        pendingRoad.clear();
         pendingRegion.clear();
         brushDragging = false;
         brushTrail.clear();
-        rectStage = 0;
         tool = Tool.SELECT;
         rebuildButtons();
     }
@@ -3582,106 +2800,6 @@ public class AtlasScreen extends Screen {
         message("已添加路标：" + name);
     }
 
-    private void addRoadPoint(double worldX, double worldZ) {
-        pendingRoad.add(new double[]{worldX, worldZ});
-        message("道路点数 " + pendingRoad.size() + "（回车结束）");
-    }
-
-    private void finishRoad() {
-        if (pendingRoad.size() < 2) { message("道路至少需要两个顶点"); return; }
-        if (pendingRoad.size() >= 2) {
-            String name = "道路 " + (AtlasContent.get().roadsAt(dimension, editLayer).size() + 1);
-            String id = AtlasContent.get().nextRoadId(dimension, editLayer);   // 统一 id 生成（永不复用）
-            String region = currentRegionId(pendingRoad.get(0)[0], pendingRoad.get(0)[1]);
-            List<AtlasRoadNode> nodes = new ArrayList<>();
-            // 手绘时两端自动打端点节点，方便后面从端点开岔
-            nodes.add(AtlasRoadNode.of(0, "起点").withKind(AtlasRoadNode.KIND_END));
-            if (pendingRoad.size() > 1) {
-                nodes.add(AtlasRoadNode.of(pendingRoad.size() - 1, "终点")
-                        .withKind(AtlasRoadNode.KIND_END));
-            }
-            AtlasContent.get().addRoad(new AtlasRoad(id, name, dimension, editLayer, region,
-                    new ArrayList<>(pendingRoad), 3, 0x8C6F52, false, nodes, ""));
-            AtlasContent.get().saveAuthored();
-            message("已保存道路：" + name + "（两端已生成节点）");
-        } else {
-            message("道路至少需要两个点");
-        }
-        cancelDrawing();
-    }
-
-    /** 在选中的道路上插入节点：把折线在最近点处切开并登记节点。 */
-    private void insertNodeOnSelectedRoad(double worldX, double worldZ) {
-        if (selectedRoad == null) {
-            message("先选中一条道路");
-            return;
-        }
-        AtlasRoad road = currentRoad(selectedRoad);
-        double[] projected = projectOnPolyline(road.points(), worldX, worldZ);
-        if (projected == null) {
-            message("道路太短，无法加点");
-            return;
-        }
-        int segment = (int) projected[0];
-        double t = projected[1];
-        if (t < 0.02D || t > 0.98D) {
-            // 落在已有顶点上：直接把那个顶点升级为节点
-            int index = t < 0.5D ? segment : segment + 1;
-            List<AtlasRoadNode> nodes = new ArrayList<>(road.nodes());
-            if (road.nodeAtIndex(index) == null && index < road.points().size()) {
-                nodes.add(AtlasRoadNode.of(index, "节点 " + (nodes.size() + 1)));
-                AtlasContent.get().replaceRoad(road, road.withNodes(nodes));
-                AtlasContent.get().saveAuthored();
-                message("已在已有顶点上添加节点（第 " + index + " 个点）");
-            } else {
-                message("这里已经有节点了");
-            }
-            return;
-        }
-        List<double[]> points = new ArrayList<>(road.points());
-        points.add(segment + 1, new double[]{projected[2], projected[3]});
-        List<AtlasRoadNode> nodes = new ArrayList<>();
-        for (AtlasRoadNode node : road.nodes()) {
-            nodes.add(node.index() > segment ? node.withIndex(node.index() + 1) : node);
-        }
-        nodes.add(AtlasRoadNode.of(segment + 1, "节点 " + (nodes.size() + 1)));
-        AtlasContent.get().replaceRoad(road, road.withPoints(points, nodes));
-        AtlasContent.get().saveAuthored();
-        AtlasRoad refreshed = AtlasContent.get().roadByKey(road.key());
-        selectedRoad = refreshed != null ? refreshed : road;
-        tool = Tool.SELECT;
-        rebuildButtons();
-        message("已在道路上加入节点（第 " + (segment + 1) + " 个点）");
-    }
-
-    /** 点到折线的最近投影：返回 {段号, t, 投影x, 投影z}。 */
-    private double[] projectOnPolyline(List<double[]> points, double x, double z) {
-        if (points.size() < 2) {
-            return null;
-        }
-        double bestDistance = Double.MAX_VALUE;
-        double[] best = null;
-        for (int i = 0; i + 1 < points.size(); i++) {
-            double x1 = points.get(i)[0];
-            double z1 = points.get(i)[1];
-            double x2 = points.get(i + 1)[0];
-            double z2 = points.get(i + 1)[1];
-            double dx = x2 - x1;
-            double dz = z2 - z1;
-            double lengthSq = dx * dx + dz * dz;
-            double t = lengthSq < 1.0E-9D ? 0.0D
-                    : Math.max(0.0D, Math.min(1.0D, ((x - x1) * dx + (z - z1) * dz) / lengthSq));
-            double px = x1 + t * dx;
-            double pz = z1 + t * dz;
-            double distance = Math.hypot(x - px, z - pz);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = new double[]{i, t, px, pz};
-            }
-        }
-        return best;
-    }
-
     private void deleteHovered() {
         if (hoveredPlace != null) {
             AtlasContent.get().removePlace(hoveredPlace);
@@ -3713,7 +2831,7 @@ public class AtlasScreen extends Screen {
         }
     }
 
-    /** 提示条避开顶部导航和路线指引。 */
+    /** 画布底部的操作提示。 */
     private void renderToast(GuiGraphics graphics) {
         if (toast.isEmpty() || System.currentTimeMillis() > toastUntil) {
             return;
@@ -3722,7 +2840,7 @@ public class AtlasScreen extends Screen {
         if(maxWidth<60)return;
         int boxWidth = Math.min(maxWidth, this.font.width(toast) + 22);
         int x = MARGIN;
-        int y = this.height - (AtlasRoute.has()?72:46);
+        int y = this.height - 46;
         drawNineSlice(graphics, UI_FRAME, x, y, boxWidth, 22, 8);
         graphics.drawString(this.font, trimToWidth(toast, boxWidth - 14), x + 7, y + 7, AtlasMapChrome.TEXT, false);
     }
@@ -3805,7 +2923,6 @@ public class AtlasScreen extends Screen {
             if (hasShiftDown() && authorMode) {
                 editLayer++;
                 viewLayer = editLayer;
-                AtlasRoadRecorder.setLayer(editLayer);
                 message("编辑层：" + editLayer);
             } else {
                 viewLayer++;
@@ -3817,7 +2934,6 @@ public class AtlasScreen extends Screen {
             if (hasShiftDown() && authorMode) {
                 editLayer--;
                 viewLayer = editLayer;
-                AtlasRoadRecorder.setLayer(editLayer);
                 message("编辑层：" + editLayer);
             } else {
                 viewLayer--;
@@ -3826,8 +2942,18 @@ public class AtlasScreen extends Screen {
             return true;
         }
         if (authorMode) {
-            if (keyCode >= org.lwjgl.glfw.GLFW.GLFW_KEY_1 && keyCode <= org.lwjgl.glfw.GLFW.GLFW_KEY_7) {
-                tool = Tool.values()[keyCode - org.lwjgl.glfw.GLFW.GLFW_KEY_1];
+            if (keyCode >= org.lwjgl.glfw.GLFW.GLFW_KEY_1 && keyCode <= org.lwjgl.glfw.GLFW.GLFW_KEY_6 && keyCode != org.lwjgl.glfw.GLFW.GLFW_KEY_4) {
+                if (!pendingRegion.isEmpty() || brushDragging) {
+                    message("请先完成或取消当前绘制");
+                    return true;
+                }
+                tool = switch (keyCode) {
+                    case org.lwjgl.glfw.GLFW.GLFW_KEY_2 -> Tool.PLACE;
+                    case org.lwjgl.glfw.GLFW.GLFW_KEY_3 -> Tool.TELEPORT;
+                    case org.lwjgl.glfw.GLFW.GLFW_KEY_5 -> Tool.WAYPOINT;
+                    case org.lwjgl.glfw.GLFW.GLFW_KEY_6 -> Tool.REGION;
+                    default -> Tool.SELECT;
+                };
                 rebuildButtons();
                 message("当前工具：" + tool.label);
                 return true;
@@ -3836,13 +2962,7 @@ public class AtlasScreen extends Screen {
                     || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER) {
                 if (tool == Tool.REGION) {
                     finishRegion();
-                } else if (tool == Tool.ROAD) {
-                    finishRoad();
                 }
-                return true;
-            }
-            if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_R) {
-                AtlasRoadRecorder.toggle();
                 return true;
             }
             if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_E) {
@@ -3850,7 +2970,7 @@ public class AtlasScreen extends Screen {
                 return true;
             }
             if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE
-                    && (tool != Tool.SELECT || !pendingRoad.isEmpty() || !pendingRegion.isEmpty())) {
+                    && (tool != Tool.SELECT || !pendingRegion.isEmpty())) {
                 cancelDrawing();
                 message("已取消当前绘制");
                 return true;
@@ -3868,10 +2988,10 @@ public class AtlasScreen extends Screen {
 
     @Override
     public void removed() {
-        if (this instanceof EditorAtlasScreen && (!pendingRoad.isEmpty() || !pendingRegion.isEmpty())) {
+        if (this instanceof EditorAtlasScreen && !pendingRegion.isEmpty()) {
             suspended.save(minecraft.level, minecraft.getConnection(), new EditorDraft.Geometry(
-                    dimension.toString(), editLayer, tool.name(), regionBrush.name(), roadBrush.name(),
-                    centerX, centerZ, pixelsPerBlock, pendingRoad, pendingRegion));
+                    dimension.toString(), editLayer, tool.name(), regionBrush.name(),
+                    centerX, centerZ, pixelsPerBlock, pendingRegion));
         }
         super.removed();
     }
@@ -3890,11 +3010,8 @@ public class AtlasScreen extends Screen {
         SELECT("选择"),
         PLACE("地点"),
         TELEPORT("传送点"),
-        ROAD("道路"),
         WAYPOINT("路标"),
         REGION("区域"),
-        RECT("框选"),
-        NODE("加点"),
         UNLOCK("解锁开关"),
         AUTHOR_WAYPOINT("作者路标");
 
@@ -3918,7 +3035,6 @@ public class AtlasScreen extends Screen {
                 case TOOLS->"选图标后右键放置";
                 case WAYPOINT->"点击定位，星号可置顶";
                 case VIEW->"层 "+viewLayer+" · "+dimension.getPath();
-                case WORKFLOW->"当前层 · "+AtlasContent.get().roadsAt(dimension,viewLayer).size()+" 条道路";
                 case SETTINGS->"当前实例的显示偏好";
                 case AI->AtlasAiBridge.connectionStatus();
                 default->"";
@@ -3941,7 +3057,7 @@ public class AtlasScreen extends Screen {
                 g.drawString(font,trimToWidth(line,dock.width()-20),dock.x()+10,y,AtlasMapChrome.MUTED,false);y+=14;
             }
         }
-        renderRouteHud(g);renderToast(g);
+        renderToast(g);
         for(var button:buttons)if(button.visible&&!button.popupControl)renderButton(g,button);
         renderBenchPopup(g);
         for(var button:buttons)if(button.visible&&button.popupControl)renderButton(g,button);
@@ -3981,7 +3097,7 @@ public class AtlasScreen extends Screen {
             name=trimToWidth(name,w-font.width(title)-26);
             g.drawString(font,name,x+w-9-font.width(name),y+7,0xffb6e4ce,false);
             g.drawString(font,"玩家版本",x+9,y+30,AtlasMapChrome.MUTED,false);
-            g.drawString(font,trimToWidth(online,w-66),x+56,y+30,online.startsWith("旧版")?0xffffba96:AtlasMapChrome.JADE,false);
+            g.drawString(font,trimToWidth(online,w-66),x+56,y+30,online.startsWith("仅有高度数据")?0xffffba96:AtlasMapChrome.JADE,false);
             g.drawString(font,"采集草稿",x+9,y+46,AtlasMapChrome.MUTED,false);
             g.drawString(font,trimToWidth(draft,w-66),x+56,y+46,AtlasMapChrome.JADE,false);
             g.hLine(x+9,x+w-10,y+61,0xff46574b);
@@ -4012,9 +3128,7 @@ public class AtlasScreen extends Screen {
         if(selectedPlace!=null)return selectedPlace.name();
         if(selectedRegion!=null)return selectedRegion.name();
         if(selectedWaypoint!=null)return selectedWaypoint.name();
-        if(selectedImage!=null)return selectedImage.name();
-        if(selectedNode!=null)return selectedNode.name();
-        return selectedRoad!=null?selectedRoad.name():"未选对象";
+        return "未选对象";
     }
     protected static String shortRegionLabel(AtlasRegion region){
         String label=region.labelText()==null||region.labelText().isBlank()?region.name():region.labelText();
@@ -4026,7 +3140,6 @@ public class AtlasScreen extends Screen {
         if(selectedPlace!=null)return selectedPlace.category()+" · "+selectedPlace.coordinates();
         if(selectedWaypoint!=null)return selectedWaypoint.description().isEmpty()?"路标":selectedWaypoint.description();
         if(selectedRegion!=null)return (selectedRegion.isChild()?"子区域":"大区域")+" · "+(AtlasUnlocks.isVisible(selectedRegion.id())?"已开放":"未开放");
-        if(selectedRoad!=null)return "道路 · "+selectedRoad.points().size()+" 个顶点";
         return "选择下方操作";
     }
 
@@ -4068,95 +3181,12 @@ public class AtlasScreen extends Screen {
                 buttons.add(new AtlasButton(x + 294, y, 60, 16, "删除", null, this::deleteSelection));
 
             }
-        } else if (selectedImage != null) {
-            final AtlasMapImage target = selectedImage;
-            if(!authorMode)buttons.add(new AtlasButton(x, y, 62, 16, "追踪", null, () -> {
-                AtlasTracker.set(new AtlasTracker.Target(target.name(), target.dimension(),
-                        target.centerX(), target.centerZ(), 0x8C6A3F, false));
-                message("开始追踪：" + target.name());
-            }));
-            buttons.add(new AtlasButton(x + 66, y, 62, 16, "定位", null,
-                    () -> setCenter(target.centerX(), target.centerZ())));
-            if (authorMode) {
-                buttons.add(new AtlasButton(x + 132, y, 96, 16, "编辑信息", null, this::openEditForSelection));
-                buttons.add(new AtlasButton(x + 232, y, 60, 16, "删除", null, this::deleteSelection));
-            }
-        } else if (selectedNode != null) {
-            AtlasRoad nodeRoad = currentRoad(selectedRoad == null ? null : selectedRoad);
-            AtlasRoadNode node = selectedNode;
-            if (nodeRoad == null) {
-                buttons.add(new AtlasButton(x, y, 120, 16, "清除失效选中", null, () -> {
-                    clearSelection();
-                    rebuildButtons();
-                }));
-            } else {
-                final AtlasRoad road = nodeRoad;
-                buttons.add(new AtlasButton(x, y, 62, 16, "定位", null, () -> locateNode(road, node)));
-                if (authorMode) {
-                    buttons.add(new AtlasButton(x + 66, y, 78, 16, "传送到节点", null,
-                            () -> teleportToNode(road, node)));
-                    buttons.add(new AtlasButton(x + 148, y, 78, 16, "从此开岔", null,
-                            () -> startBranch(road, node)));
-                    buttons.add(new AtlasButton(x + 230, y, 62, 16, "改名", null,
-                            () -> renameNode(road, node)));
-                    buttons.add(new AtlasButton(x, y2, 78, 16, "删除节点", null, () -> removeNode(road, node)));
-                    buttons.add(new AtlasButton(x + 82, y2, 100, 16, "编辑线路信息", null,
-                            this::openEditForSelection));
-                    double[] nodePos = nodePoint(road, node);
-                    if (nodePos != null) {
-                        addRouteButton(x + 186, y2, 88, nodePos[0], nodePos[1], node.name());
-                    }
-                } else {
-                    buttons.add(new AtlasButton(x + 66, y, 78, 16, "追踪", null,
-                            () -> trackNode(road, node)));
-                }
-            }
-        } else if (selectedRoad != null) {
-            if (authorMode) {
-                buttons.add(new AtlasButton(x, y, 96, 16, "编辑信息", null, this::openEditForSelection));
-                buttons.add(new AtlasButton(x + 100, y, 62, 16, "加点", null, () -> {
-                    tool = Tool.NODE;
-                    message("加节点：在选中道路上点一下（自动插到最近的折线位置）");
-                }));
-                buttons.add(new AtlasButton(x + 166, y, 78, 16,
-                        "点 " + currentRoad(selectedRoad).points().size() + "/节 "
-                                + currentRoad(selectedRoad).nodes().size(), null, () -> {
-                    AtlasRoad road = currentRoad(selectedRoad);
-                    if (road.nodes().isEmpty()) {
-                        message("这条线还没有节点：点「加点」在道路上加一个");
-                    } else {
-                        List<String> names = new ArrayList<>();
-                        for (AtlasRoadNode node : road.nodes()) {
-                            names.add(node.name() + "(" + kindLabel(node.kind()) + ")");
-                        }
-                        message("节点：" + String.join("、", names));
-                    }
-                }));
-                buttons.add(new AtlasButton(x + 248, y, 62, 16, "删除", null, this::deleteSelection));
-                buttons.add(new AtlasButton(x, y2, 130, 16, "按区域切割成多条", null,
-                        () -> splitRoadByRegions(currentRoad(selectedRoad))));
-                buttons.add(new AtlasButton(x + 134, y2, 78, 16, "标记交界点", null,
-                        () -> autoSplitRoadAtRegions(currentRoad(selectedRoad))));
-                buttons.add(new AtlasButton(x + 216, y2, 94, 16, "记录支线", null, () -> {
-                    AtlasRoad road = currentRoad(selectedRoad);
-                    AtlasRoadNode start = selectedNode;
-                    if (start == null) {
-                        start = nearestNodeToCenter(road);
-                    }
-                    if (start == null) {
-                        message("这条线还没有节点：先「加点」并在节点上点一下，再用「从此开岔」");
-                        return;
-                    }
-                    startBranch(road, start);
-                }));
-            }
         } else if (selectedRegion != null) {
             final AtlasRegion target = selectedRegion;
-            // 玩家侧：只看信息与图鉴；所有编辑按钮都在 authorMode 里
+            // 玩家侧：查看区域信息；所有编辑按钮都在 authorMode 里
             if(!authorMode){
             buttons.add(new AtlasButton(x, y, 92, 16, "进入该区域", null,
                     () -> switchViewArea(currentRegion(target.id()))));
-            addRouteButton(x + 98, y, 64, target.labelX(), target.labelZ(), target.name());
             }
             if (authorMode) {
                 buttons.add(new AtlasButton(x + 132, y2, 50, 16, "编辑信息", null,
@@ -4211,339 +3241,4 @@ public class AtlasScreen extends Screen {
             }
         }
     }
-
-    // ============================================================ 道路节点与断点（重建）
-
-    private String kindLabel(String kind) {
-        return switch (kind) {
-            case AtlasRoadNode.KIND_JUNCTION -> "岔口";
-            case AtlasRoadNode.KIND_END -> "端点";
-            case AtlasRoadNode.KIND_BOUNDARY -> "区域交界";
-            default -> "锚点";
-        };
-    }
-
-    /** 离当前视图中心最近的节点（"记录支线"未选节点时的兜底，避免点了没反应）。 */
-    private AtlasRoadNode nearestNodeToCenter(AtlasRoad road) {
-        if (road == null) {
-            return null;
-        }
-        AtlasRoadNode best = null;
-        double bestDistance = Double.MAX_VALUE;
-        for (AtlasRoadNode node : road.nodes()) {
-            double[] point = nodePoint(road, node);
-            if (point == null) {
-                continue;
-            }
-            double distance = Math.hypot(point[0] - centerX, point[1] - centerZ);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = node;
-            }
-        }
-        return best;
-    }
-
-    private double[] nodePoint(AtlasRoad road, AtlasRoadNode node) {
-        if (road == null || node == null || node.index() < 0 || node.index() >= road.points().size()) {
-            return null;
-        }
-        return road.points().get(node.index());
-    }
-
-    private void locateNode(AtlasRoad road, AtlasRoadNode node) {
-        double[] point = nodePoint(road, node);
-        if (point != null) {
-            setCenter(point[0], point[1]);
-            message("已定位到节点：" + node.name());
-        }
-    }
-
-    private void trackNode(AtlasRoad road, AtlasRoadNode node) {
-        double[] point = nodePoint(road, node);
-        if (point != null) {
-            AtlasTracker.set(new AtlasTracker.Target(node.name(), road.dimension(), point[0], point[1],
-                    0x8C6A3F, false));
-            message("开始追踪节点：" + node.name());
-        }
-    }
-
-    private void teleportToNode(AtlasRoad road, AtlasRoadNode node) {
-        double[] point = nodePoint(road, node);
-        if (point == null) {
-            return;
-        }
-        AtlasNetwork.sendTeleportRequest(road.dimension(), point[0], point[1]);
-        message("正在传送到节点：" + node.name() + "（服务端校验坐标与冷却）");
-    }
-
-    private void startBranch(AtlasRoad road, AtlasRoadNode node) {
-        AtlasRoadRecorder.beginBranch(road, node);
-        message("已从「" + node.name() + "」开岔：关掉地图后走路，再按一次 R 结束支线");
-        if (minecraft != null) {
-            minecraft.setScreen(null);
-        }
-    }
-
-    private void renameNode(AtlasRoad road, AtlasRoadNode node) {
-        List<AtlasRoadNode> nodes = new ArrayList<>(road.nodes());
-        int index = nodes.indexOf(node);
-        if (index < 0) {
-            return;
-        }
-        String newName = "节点 " + (node.index() + 1);
-        nodes.set(index, node.withName(newName));
-        AtlasContent.get().replaceRoad(road, road.withNodes(nodes));
-        AtlasContent.get().saveAuthored();
-        selectedNode = nodes.get(index);
-        rebuildButtons();
-        message("节点已重命名为：" + newName);
-    }
-
-    private void removeNode(AtlasRoad road, AtlasRoadNode node) {
-        List<AtlasRoadNode> nodes = new ArrayList<>(road.nodes());
-        nodes.remove(node);
-        AtlasContent.get().replaceRoad(road, road.withNodes(nodes));
-        int brokenBranches = AtlasContent.get().clearBranchReferences(road.key(), node.id());
-        AtlasContent.get().saveAuthored();
-        selectedNode = null;
-        rebuildButtons();
-        message("已删除节点（折线顶点保留）"
-                + (brokenBranches > 0 ? "，同时清理了 " + brokenBranches + " 条支线引用" : ""));
-    }
-
-    private static double cross2(double ax, double az, double bx, double bz) {
-        return ax * bz - az * bx;
-    }
-
-    /**
-     * 按区域边界把一条路**切成多条**：每个区域内的部分成为独立的一条路（原路保留第一段）。
-     *
-     * <p>和"交界断点"不同：这里产出的是多条线路，路网列表会立即更新。</p>
-     */
-    private void splitRoadByRegions(AtlasRoad road) {
-        List<double[]> points = road.points();
-        if (points.size() < 2) {
-            message("道路太短，无法切割");
-            return;
-        }
-        List<AtlasRegion> regions = AtlasContent.get().regionsAt(dimension, road.layer());
-        if (regions.isEmpty()) {
-            message("这一层还没有区域，先画区域再切割");
-            return;
-        }
-        // 1) 所有边界交点（按"沿折线的弧长"排序）
-        List<double[]> cuts = new ArrayList<>();
-        double walked = 0.0D;
-        for (int i = 0; i + 1 < points.size(); i++) {
-            double[] a = points.get(i);
-            double[] b = points.get(i + 1);
-            double length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-            if (length < 1.0E-6D) {
-                continue;
-            }
-            List<Double> ts = new ArrayList<>();
-            for (AtlasRegion region : regions) {
-                List<double[]> polygon = region.outline();
-                for (int j = 0; j < polygon.size(); j++) {
-                    double[] c = polygon.get(j);
-                    double[] d = polygon.get((j + 1) % polygon.size());
-                    double den = cross2(b[0] - a[0], b[1] - a[1], d[0] - c[0], d[1] - c[1]);
-                    if (Math.abs(den) < 1.0E-9D) {
-                        continue;
-                    }
-                    double t = cross2(c[0] - a[0], c[1] - a[1], d[0] - c[0], d[1] - c[1]) / den;
-                    double u = cross2(c[0] - a[0], c[1] - a[1], b[0] - a[0], b[1] - a[1]) / den;
-                    if (t > 0.001D && t < 0.999D && u >= -0.001D && u <= 1.001D) {
-                        ts.add(t);
-                    }
-                }
-            }
-            Collections.sort(ts);
-            for (double t : ts) {
-                cuts.add(new double[]{walked + t * length, a[0] + (b[0] - a[0]) * t,
-                        a[1] + (b[1] - a[1]) * t});
-            }
-            walked += length;
-        }
-        if (cuts.isEmpty()) {
-            message("这条路没有穿过区域边界，不需要切割");
-            return;
-        }
-        cuts.sort(java.util.Comparator.comparingDouble(cut -> cut[0]));
-        // 2) 按交点把折线切成片段
-        List<List<double[]>> pieces = new ArrayList<>();
-        List<double[]> current = new ArrayList<>();
-        current.add(points.get(0));
-        walked = 0.0D;
-        int cutIndex = 0;
-        for (int i = 0; i + 1 < points.size(); i++) {
-            double[] a = points.get(i);
-            double[] b = points.get(i + 1);
-            double length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-            double segStart = walked;
-            double segEnd = walked + length;
-            while (cutIndex < cuts.size() && length > 1.0E-6D) {
-                double[] cut = cuts.get(cutIndex);
-                if (cut[0] <= segStart + 1.0E-6D) {
-                    cutIndex++;
-                    continue;
-                }
-                if (cut[0] >= segEnd - 1.0E-6D) {
-                    break;
-                }
-                current.add(new double[]{cut[1], cut[2]});
-                pieces.add(current);
-                current = new ArrayList<>();
-                current.add(new double[]{cut[1], cut[2]});
-                cutIndex++;
-            }
-            current.add(b);
-            walked = segEnd;
-        }
-        pieces.add(current);
-        pieces.removeIf(piece -> piece.size() < 2);
-        if (pieces.size() < 2) {
-            message("没能切出多段（可能只是碰到区域角落）");
-            return;
-        }
-        // 3) 第一段沿用原路（保持 id/名字），其余各建一条新路
-        int added = 0;
-        for (int i = 0; i < pieces.size(); i++) {
-            List<double[]> piece = pieces.get(i);
-            double[] middle = piece.get(piece.size() / 2);
-            AtlasRegion inside = AtlasContent.get().regionInnermostAt(dimension, road.layer(),
-                    middle[0], middle[1]);
-            String regionId = inside == null ? "" : inside.id();
-            List<AtlasRoadNode> nodes = new ArrayList<>();
-            nodes.add(AtlasRoadNode.of(0, "起点").withKind(AtlasRoadNode.KIND_END));
-            if (piece.size() > 1) {
-                nodes.add(AtlasRoadNode.of(piece.size() - 1, "终点").withKind(AtlasRoadNode.KIND_END));
-            }
-            if (i == 0) {
-                AtlasContent.get().replaceRoad(road, road.withPoints(piece, nodes).withRegion(regionId));
-            } else {
-                String id = AtlasContent.get().nextRoadId(dimension, road.layer());
-                String name = road.name() + " · 段" + (i + 1);
-                AtlasContent.get().addRoad(new AtlasRoad(id, name, road.dimension(), road.layer(),
-                        regionId, new ArrayList<>(piece), road.width(), road.rgb(), road.dashed(),
-                        nodes, ""));
-                added++;
-            }
-        }
-        AtlasContent.get().saveAuthored();
-        AtlasRoad refreshed = AtlasContent.get().roadByKey(road.key());
-        selectedRoad = refreshed != null ? refreshed : road;
-        selectedNode = null;
-        rebuildButtons();
-        message("已按区域切成 " + pieces.size() + " 条路（新增 " + added + " 条，原路保留第一段）"
-                + " · 路网现在共 " + AtlasContent.get().roadsAt(dimension, viewLayer).size() + " 条");
-    }
-
-    /**
-     * 在道路与区域边界的交点上生成节点（kind = 区域交界）。
-     * 逐段与区域多边形各边求交 → 按弧长插入顶点 → 旧节点按坐标重映射；重复执行先清掉旧交界节点。
-     */
-    private void autoSplitRoadAtRegions(AtlasRoad road) {
-        List<double[]> oldPoints = road.points();
-        if (oldPoints.size() < 2) {
-            message("道路太短，无法断点");
-            return;
-        }
-        List<AtlasRegion> regions = AtlasContent.get().regionsAt(dimension, road.layer());
-        if (regions.isEmpty()) {
-            message("这一层还没有区域，先画区域再断点");
-            return;
-        }
-        List<double[]> newPoints = new ArrayList<>();
-        List<Integer> boundaryIndices = new ArrayList<>();
-        int inserted = 0;
-        int droppedNodes = 0;
-        for (int i = 0; i + 1 < oldPoints.size(); i++) {
-            double[] a = oldPoints.get(i);
-            double[] b = oldPoints.get(i + 1);
-            newPoints.add(a);
-            List<Double> ts = new ArrayList<>();
-            for (AtlasRegion region : regions) {
-                List<double[]> polygon = region.outline();
-                for (int j = 0; j < polygon.size(); j++) {
-                    double[] c = polygon.get(j);
-                    double[] d = polygon.get((j + 1) % polygon.size());
-                    double den = cross2(b[0] - a[0], b[1] - a[1], d[0] - c[0], d[1] - c[1]);
-                    if (Math.abs(den) < 1.0E-9D) {
-                        continue;
-                    }
-                    double t = cross2(c[0] - a[0], c[1] - a[1], d[0] - c[0], d[1] - c[1]) / den;
-                    double u = cross2(c[0] - a[0], c[1] - a[1], b[0] - a[0], b[1] - a[1]) / den;
-                    if (t > 0.001D && t < 0.999D && u >= -0.001D && u <= 1.001D) {
-                        ts.add(t);
-                    }
-                }
-            }
-            Collections.sort(ts);
-            double last = 0.0D;
-            for (double t : ts) {
-                if (t - last < 0.01D) {
-                    continue;
-                }
-                last = t;
-                newPoints.add(new double[]{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t});
-                boundaryIndices.add(newPoints.size() - 1);
-                inserted++;
-            }
-        }
-        newPoints.add(oldPoints.get(oldPoints.size() - 1));
-        List<AtlasRoadNode> nodes = new ArrayList<>();
-        for (AtlasRoadNode node : road.nodes()) {
-            if (AtlasRoadNode.KIND_BOUNDARY.equals(node.kind())) {
-                continue;
-            }
-            double[] point = nodePoint(road, node);
-            if (point == null) {
-                continue;
-            }
-            int newIndex = -1;
-            double bestNodeDistance = 0.5D;
-            for (int i = 0; i < newPoints.size(); i++) {
-                double nodeDistance = Math.hypot(newPoints.get(i)[0] - point[0],
-                        newPoints.get(i)[1] - point[1]);
-                if (nodeDistance <= bestNodeDistance) {
-                    bestNodeDistance = nodeDistance;
-                    newIndex = i;
-                }
-            }
-            if (newIndex >= 0) {
-                nodes.add(node.withIndex(newIndex));
-            } else {
-                droppedNodes++;
-            }
-        }
-        int added = 0;
-        for (int index : boundaryIndices) {
-            double[] point = newPoints.get(index);
-            boolean exists = false;
-            for (AtlasRoadNode node : nodes) {
-                double[] other = newPoints.get(Math.min(Math.max(node.index(), 0), newPoints.size() - 1));
-                if (Math.hypot(other[0] - point[0], other[1] - point[1]) < 0.5D) {
-                    exists = true;
-                    break;
-                }
-            }
-            if (exists) {
-                continue;
-            }
-            nodes.add(new AtlasRoadNode("b" + index, index, "交界 " + (added + 1),
-                    AtlasRoadNode.KIND_BOUNDARY));
-            added++;
-        }
-        AtlasContent.get().replaceRoad(road, road.withPoints(newPoints, nodes));
-        AtlasContent.get().saveAuthored();
-        AtlasRoad refreshed = AtlasContent.get().roadByKey(road.key());
-        selectedRoad = refreshed != null ? refreshed : road;
-        selectedNode = null;
-        rebuildButtons();
-        message("交界断点完成：新增 " + added + " 个交界节点（共插入 " + inserted + " 个顶点）"
-                + (droppedNodes > 0 ? "，丢弃 " + droppedNodes + " 个无法重映射的节点" : ""));
-    }
 }
-

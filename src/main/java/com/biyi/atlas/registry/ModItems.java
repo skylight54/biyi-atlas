@@ -19,7 +19,7 @@ public final class ModItems {
     public static final DeferredRegister<Item> ITEMS =
             DeferredRegister.create(ForgeRegistries.ITEMS, BiyiAtlas.MODID);
 
-    /** 玩家用的羊皮纸地图。 */
+    /** 为已有物品栈保留注册名。玩家使用 M 键打开地图。 */
     public static final RegistryObject<Item> ATLAS = ITEMS.register("atlas",
             () -> new AtlasItem(new Item.Properties().stacksTo(1).rarity(Rarity.UNCOMMON)));
 
@@ -35,7 +35,7 @@ public final class ModItems {
     public static final RegistryObject<Item> WAYPOINT_WAND = ITEMS.register("waypoint_wand",
             () -> new WaypointWandItem(new Item.Properties().stacksTo(1).rarity(Rarity.RARE)));
 
-    /** 区域怪物图鉴魔杖：右键 NPC 把它加入所在区域的图鉴。 */
+    /** 只为已有物品栈保留注册名。 */
     public static final RegistryObject<Item> BESTIARY_WAND = ITEMS.register("bestiary_wand",
             () -> new BestiaryWandItem(new Item.Properties().stacksTo(1).rarity(Rarity.RARE)));
 

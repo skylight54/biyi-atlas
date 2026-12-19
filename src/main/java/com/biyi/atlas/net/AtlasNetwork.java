@@ -83,7 +83,7 @@ public final class AtlasNetwork {
     }
 
     /**
-     * 服务端下发**已按玩家过滤**的道路/地点（含道路逐段可见性掩码）。
+     * 服务端按玩家下发可见的地标、任务和模型信息。
      * 第一批带 reset=true，客户端据此清掉上一轮的服务端元素。
      */
     public static void sendElementGeometry(ServerPlayer player) {

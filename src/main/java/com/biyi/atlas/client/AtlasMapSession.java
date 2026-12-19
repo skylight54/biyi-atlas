@@ -26,7 +26,7 @@ public final class AtlasMapSession {
         if(state==AreaMapStatus.State.FAILED)return status;
         if(ProjectRevision.EMPTY.equals(styleRevision))return "尚未发布";
         if(reduced&&!prepared)return "传输已降级 · 请拆分大区域";
-        return publishedDetail?"2.5D 精细地形":"旧版高度图 · 缺少建筑细节";
+        return publishedDetail?"2.5D 精细地形":"仅有高度数据 · 请重新采集";
     }
     static String draftStatus(String id){
         if(!matches(id)||state==AreaMapStatus.State.REQUESTING)return "正在读取…";
@@ -35,14 +35,14 @@ public final class AtlasMapSession {
         if(prepared&&complete()&&detailed)return "已就绪 · "+terrain.size()+" 个采样点";
         if(id.equals(progressArea)&&!preparation.isBlank()&&!preparation.startsWith("草稿 COMPLETE"))
             return preparation.replace("草稿 PAUSED","已暂停").replace("草稿 PARTIAL","有缺口");
-        if(prepared)return complete()?"旧版采样 · 请重新采集":"未完成 · "+terrain.size()+" 个采样点";
+        if(prepared)return complete()?"缺少地形细节 · 请重新采集":"未完成 · "+terrain.size()+" 个采样点";
         return "暂无草稿";
     }
     static String previewSource(){
         if(reduced)return "精度已降低";
         if(state==AreaMapStatus.State.REQUESTING)return "正在读取";
         if(terrain.size()==0)return "无地形数据";
-        if(!detailed)return "旧版高度图";
+        if(!detailed)return "仅有高度数据";
         return prepared?(complete()?"精细草稿":"采集中草稿"):"已发布";
     }
     private static void clearDelivery(){
@@ -90,7 +90,6 @@ public final class AtlasMapSession {
             if(!AtlasAuthoring.confirmed()){
                 terrain=new TerrainSurvey();
                 InkReliefMap.reset();
-                AtlasPresentation.clear();
                 AtlasTerrainTiles.reset();
             }
             status=AtlasAuthoring.confirmed()?"2.5D 地图尚未发布（当前仅本地预览）":"该区域尚未发布 2.5D 地图";
@@ -119,7 +118,7 @@ public final class AtlasMapSession {
         return best;
     }
     public static AtlasRegion active(){return active;}
-    public static void reset(){ReliefMapScreen.clearCache();InkReliefMap.reset();active=null;clearDelivery();progressArea="";state=AreaMapStatus.State.NO_AREA;preparation="尚未启动区域加载";AtlasPresentation.resetLibrary();terrain=new TerrainSurvey();renderKey="";timer=0;status="未选择地图范围";com.biyi.atlas.net.AreaTerrainMessage.clearTerrain();}
+    public static void reset(){ReliefMapScreen.clearCache();InkReliefMap.reset();active=null;clearDelivery();progressArea="";state=AreaMapStatus.State.NO_AREA;preparation="尚未启动区域加载";terrain=new TerrainSurvey();renderKey="";timer=0;status="未选择地图范围";com.biyi.atlas.net.AreaTerrainMessage.clearTerrain();}
     public static void tick(){
         var c=Minecraft.getInstance();
         if(c.player==null||c.level==null||++timer%5!=0)return;
@@ -164,7 +163,6 @@ public final class AtlasMapSession {
         var c=Minecraft.getInstance();
         com.biyi.atlas.net.AreaTerrainMessage.clearTerrain();
         InkReliefMap.reset();
-        AtlasPresentation.clear();
         active=area;state=AreaMapStatus.State.REQUESTING;clearDelivery();
         loadStyle("",InkStyle.ORIGINAL);
         status="正在请求区域底图…";
@@ -189,7 +187,6 @@ public final class AtlasMapSession {
         if(AtlasAuthoring.allowed()){
             AtlasStorage.get(active.dimension()).terrain().mergeFrom(incoming);AtlasStorage.markDirty();
         }
-        AtlasPresentation.receive(active,tag);
         status=previewSource()+" · "+incoming.size()+" 个采样点"+(prepared?" · 待发布":"");
     }
     public static void rendering(boolean author,AtlasRegion area){
@@ -223,7 +220,7 @@ public final class AtlasMapSession {
     public static String publish(String id){
         AtlasRegion area=AtlasContent.get().regionById(id);
         if(!AtlasAuthoring.allowed()||area==null||!area.mapArea())return "请选择一个有效的地图范围单位（mapArea）";
-        if(area.layer()!=0||!area.dimension().equals(net.minecraft.world.level.Level.OVERWORLD.location()))return "底图采集发布当前支持主世界地表；其他层保留作者图片与元素";
+        if(area.layer()!=0||!area.dimension().equals(net.minecraft.world.level.Level.OVERWORLD.location()))return "2.5D 地形采集与发布仅支持主世界地表";
         if(!matches(id))return "请先读取此大区域的地图版本";
         if(!canPublish(id))return "需要完整的 2.5D 采集草稿 · "+draftStatus(id);
         if(com.biyi.atlas.net.PublishClient.paused())return com.biyi.atlas.net.PublishClient.status(null);

@@ -199,13 +199,6 @@ public final class AtlasHud {
         var placement = placement(width, height);
         boolean mapVisible = AtlasSettings.enabled();
         if (mapVisible) renderMap(graphics, minecraft, partialTick, placement, target,anchor);
-        int recordingY = mapVisible && AtlasSettings.corner() == AtlasSettings.Corner.右上 ? placement.size() + 12 : 8;
-        if (AtlasRoadRecorder.isRecording()) {
-            var font = minecraft.font;
-            String recording = "● 记录道路轨迹 " + AtlasRoadRecorder.pointCount() + " 点（R 结束）";
-            graphics.drawString(font, recording, width - font.width(recording) - 8 - (mapVisible ? placement.reserved() : 0), recordingY, 0xFFD06A5A, true);
-        }
-
         if (target != null) NavigationHud.draw(graphics, minecraft, partialTick, width, height,
                 target, anchor, mapVisible ? placement : null);
     }

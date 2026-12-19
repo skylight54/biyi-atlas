@@ -12,7 +12,7 @@ import java.util.LinkedHashMap;
 /** One region and return screen for all player views. The ink screen owns its map camera. */
 final class AtlasViewSwitcher {
     enum View {
-        INK("水墨 2D","水墨地图","区域、路线与路标","2D"),
+        INK("水墨 2D","水墨地图","区域与路标","2D"),
         RELIEF("地形 2.5D","立体地形","从侧面看山势与地表","2.5D"),
         MODEL("模型 3D","建筑模型","旋转、楼层与建筑入口","3D");
 

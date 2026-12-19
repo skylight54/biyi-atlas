@@ -10,18 +10,7 @@ import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
-/**
- * 客户端命令（只在玩家本地执行）：把地图作者工具脚本化，打字即可用，不必开界面点按钮。
- *
- * <pre>
- * /biyi_atlas_local author              打开作者模式地图
- * /biyi_atlas_local capture &lt;名字&gt; [半径]  生成地点俯视图（默认 ±128）
- * /biyi_atlas_local import &lt;名字&gt; [图层]   从旅行地图导入（图层如 day/topo/Y=9）
- * /biyi_atlas_local external &lt;名字&gt;        导入 import 目录里的外部图片
- * /biyi_atlas_local npc [半径]             扫描附近 NPC 标成路标
- * /biyi_atlas_local layers                 列出可用的旅行地图图层
- * </pre>
- */
+/** 作者工作台、地形发布、工程导出及 NPC 扫描的本地命令。 */
 @Mod.EventBusSubscriber(modid = BiyiAtlas.MODID, value = Dist.CLIENT)
 public final class AtlasClientCommands {
 
@@ -63,11 +52,6 @@ public final class AtlasClientCommands {
                         AtlasScreen.openAuthor();
                             return 1;
                         }))
-                .then(Commands.literal("layers")
-                        .executes(context -> {
-                            say("可用图层：" + String.join(", ", JourneyMapImport.layers()));
-                            return 1;
-                        }))
                 .then(Commands.literal("verify")
                         .executes(context -> {
                             // 存档一致性体检：只报不改（规则见 AtlasValidator）
@@ -75,7 +59,7 @@ public final class AtlasClientCommands {
                                     com.biyi.atlas.map.AtlasValidator.run();
                             com.biyi.atlas.map.AtlasContent content = com.biyi.atlas.map.AtlasContent.get();
                             say("存档版本：文件 V" + content.dataVersion() + " · 区域 schema V"
-                                    + content.regionsSchema() + " · 路网 schema V" + content.roadsSchema()
+                                    + content.regionsSchema()
                                     + (content.isReadOnly() ? "（只读保护）" : ""));
                             say("一致性体检：" + report.summary());
                             int shown = 0;
@@ -102,30 +86,6 @@ public final class AtlasClientCommands {
                                     say(NpcScanner.scan(IntegerArgumentType.getInteger(context, "radius")));
                                     return 1;
                                 }))));
-    }
-
-    private static int capture(String name, int radius) {
-        say(LocationCapture.capture(radius, name));
-        return 1;
-    }
-
-    private static int journey(String name, String layer) {
-        if (layer != null && !layer.isEmpty()) {
-            JourneyMapImport.setLayer(layer.startsWith("Y=") || isLayerFolder(layer) ? layer : layer);
-        }
-        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
-        if (minecraft.player == null) {
-            return 0;
-        }
-        double radius = 128.0D;
-        say(JourneyMapImport.importArea(name, minecraft.player.getX() - radius,
-                minecraft.player.getZ() - radius, minecraft.player.getX() + radius,
-                minecraft.player.getZ() + radius));
-        return 1;
-    }
-
-    private static boolean isLayerFolder(String value) {
-        return value.matches("-?\\d+") || JourneyMapImport.layers().contains(value);
     }
 
     private static void say(String text) {

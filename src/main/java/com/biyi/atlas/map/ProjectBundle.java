@@ -24,6 +24,17 @@ public final class ProjectBundle {
         Path content=world.resolve("data/biyi_atlas_content.json");
         if(!dedicated&&!Files.isRegularFile(content))content=game.resolve("biyi_atlas/authored/"+key+"/content.json");
         var json=JsonParser.parseString(Files.readString(content)).getAsJsonObject();json.remove(ProjectRevision.META);json.addProperty("ProjectSnapshot",true);
+        if (playerBundle) {
+            // Preserve the importer's section envelope without shipping archived geometry.
+            for (String sectionName : List.of("Roads", "roads")) {
+                var section = json.get(sectionName);
+                if (section == null) continue;
+                if (section.isJsonObject()) section.getAsJsonObject().add("list", new JsonArray());
+                else json.add(sectionName, new JsonArray());
+            }
+            if (json.has("Removed") && json.get("Removed").isJsonObject())
+                json.getAsJsonObject("Removed").remove("roads");
+        }
         files.put("content.json",json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         Path history=game.resolve("biyi_atlas/authored/"+key+"/content.json.history.json");
         if(!dedicated && !playerBundle && Files.isRegularFile(history) && Files.isRegularFile(history.resolveSibling("content.json"))){
@@ -32,7 +43,7 @@ public final class ProjectBundle {
             files.put("history-base.json",Files.readAllBytes(history.resolveSibling("content.json")));
         }
         collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"),
-                relative->!playerBundle || !relative.getFileName().toString().endsWith(".draft"));
+                relative -> !playerBundle || playableTerrain(relative));
         if(!dedicated)collect(files,"authoring/",game.resolve("biyi_atlas/authoring/"+key));
         var local=game.resolve("biyi_atlas/data/"+key);
         // Match RegionModelServer.source. Store a single published copy under the existing
@@ -79,6 +90,12 @@ public final class ProjectBundle {
         try(var zip=new ZipOutputStream(Files.newOutputStream(tmp))){for(var e:files.entrySet()){zip.putNextEntry(new ZipEntry(e.getKey()));zip.write(e.getValue());zip.closeEntry();}}
         Files.move(tmp,output,StandardCopyOption.REPLACE_EXISTING);return output;
     }
+    private static boolean playableTerrain(Path relative) {
+        String name = relative.getName(0).toString();
+        return !name.endsWith(".art.nbt.gallery") && !name.endsWith(".art.nbt")
+                && !relative.getFileName().toString().endsWith(".draft");
+    }
+
     private static void collect(Map<String,byte[]> files,String prefix,Path root)throws Exception{
         collect(files,prefix,root,path->true);
     }

@@ -172,7 +172,7 @@ public final class AtlasUnlockManager {
         // A6 第②步：同时下发区域几何（联机玩家没有作者本地内容也能看到边界）
         AtlasRegionRegistry.refreshIfStale(player.server);
         AtlasNetwork.sendRegionGeometry(player, AtlasRegionRegistry.entries());
-        // A6 第②步收尾：按玩家过滤后的道路/地点（未解锁区域的要素根本不下发）
+        // 解锁后重新下发可见地标。
         AtlasNetwork.sendElementGeometry(player);
         // A6 第③步：告知有无编辑权限（非作者客户端将关闭本地写路径）
         com.biyi.atlas.net.AreaTerrainMessage.refreshActive(player);

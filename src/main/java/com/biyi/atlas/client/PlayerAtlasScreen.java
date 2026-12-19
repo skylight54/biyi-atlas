@@ -521,19 +521,7 @@ public class PlayerAtlasScreen extends AtlasScreen {
     private void drawInkRelief(GuiGraphics g,float darkness){
         InkReliefShader.background(g,camera);
         relief.draw(g,darkness,preview,null,1);
-        var content=AtlasContent.get();
         g.enableScissor(0,22,width,height-13);
-        for(var road:content.roadsAt(dim,layer())){
-            var points=road.points();
-            for(int i=1;i<points.size();i++){
-                var a=points.get(i-1);var b=points.get(i);
-                var region=AtlasRegionIndex.regionOf(road,i-1);
-                if(!visible(AtlasVisibility.Kind.ROAD,region,a[0],a[1]) ||
-                        !visible(AtlasVisibility.Kind.ROAD,region,b[0],b[1]) ||
-                        !visible(AtlasVisibility.Kind.ROAD,region,(a[0]+b[0])*.5,(a[1]+b[1])*.5))continue;
-                line(g,a,b,0xffdbc393,2);
-            }
-        }
         var regions=mapRegions();
         for(var r:regions){
             if(!showRegion(r))continue;

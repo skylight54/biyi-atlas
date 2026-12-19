@@ -148,7 +148,6 @@ tasks.register('previewTerrain', JavaExec) {
     mainClass = 'com.biyi.atlas.map.TerrainRasterPreview'
     doFirst {
         args project.property('terrainInput'), project.property('terrainOutput')
-        if(project.hasProperty('previewContent')) args project.property('previewContent')
     }
 }
 

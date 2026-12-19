@@ -31,13 +31,13 @@ public final class EditorChecks {
         var level = new Object();
         var connection = new Object();
         var point = p(-15, 34);
-        var draft = new EditorDraft.Geometry("minecraft:overworld", -1, "ROAD", "POLY", "POLY",
-                8, -13, 1.5, List.of(point), List.of());
+        var draft = new EditorDraft.Geometry("minecraft:overworld", -1, "REGION", "POLY",
+                8, -13, 1.5, List.of(point));
         recovery.save(level, connection, draft);
         point[0] = 0;
         var restored = recovery.take(level, connection);
-        assert restored.road().get(0)[0] == -15 && restored.layer() == -1;
-        assert restored.scale() == 1.5 && restored.tool().equals("ROAD");
+        assert restored.region().get(0)[0] == -15 && restored.layer() == -1;
+        assert restored.scale() == 1.5 && restored.tool().equals("REGION");
         assert recovery.take(level, connection) == null;
         recovery.save(level, connection, draft);
         assert recovery.take(level, new Object()) == null;

@@ -10,7 +10,7 @@ import net.minecraft.world.level.Level;
 
 /**
  * 地图魔杖：地图作者的编辑工具（仅创造/管理员可用）。
- * 右键打开"作者模式"地图，可以在里面放地点、传送点、道路。
+ * 右键打开作者工作台，绘制区域、地标与路标。
  */
 public class MapWandItem extends Item {
 

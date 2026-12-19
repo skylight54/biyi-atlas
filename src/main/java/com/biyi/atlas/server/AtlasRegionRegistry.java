@@ -113,7 +113,7 @@ public final class AtlasRegionRegistry {
 
     /**
      * 内容文件变了就重读（**关键**：作者在游戏里新画区域后，服务端必须能认识它，
-     * 否则解锁会被拒、下发的可见集合里也没有它 → 新区域内的道路对玩家永远不可见）。
+     * 否则解锁会被拒、下发的可见集合里也没有它 → 新区域内的地标无法显示）。
      */
     public static void refreshIfStale(MinecraftServer server) {
         if (server == null || server.isDedicatedServer()) {

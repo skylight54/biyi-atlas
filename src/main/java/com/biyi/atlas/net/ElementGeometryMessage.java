@@ -6,12 +6,7 @@ import net.minecraftforge.network.NetworkEvent;
 
 import java.util.function.Supplier;
 
-/**
- * 服务端 → 客户端：**已按玩家过滤的道路/地点**（A6 第②步收尾）。
- *
- * <p>{@code reset=true} 的第一批会让客户端先清掉上一轮服务端元素再写入。
- * 道路可带 {@code serverMask}（逐段可见性掩码），客户端据此只画授权段。</p>
- */
+/** 服务端向玩家分批发送可见元素，首批带 reset 标记。 */
 public class ElementGeometryMessage {
 
     private final boolean reset;

@@ -66,7 +66,6 @@ public final class TerrainChecks {
         published.mergeFrom(update);
         check(published.size()==2&&TerrainSurvey.height(published.get(0,0))==66&&published.has(1,0),"局部发布保留完整底图其余采样");
         check(published.buildingAt(0,0),"发布合并建筑掩码");
-        check(RoadStyle.width(12,10)<=3&&RoadStyle.width(1,.01)>=1,"道路宽度随缩放有界");
         boolean[] visibility=new boolean[1024];java.util.Arrays.fill(visibility,true);
         check(TileMask.rectangles(visibility,32).size()==1,"完整可见图块合并为一次绘制");
         for(int z=8;z<24;z++)for(int x=8;x<24;x++)visibility[z*32+x]=false;
@@ -203,10 +202,21 @@ public final class TerrainChecks {
             var dir=java.nio.file.Files.createTempDirectory("atlas-project-check");
             var game=dir.resolve("game");var world=game.resolve("saves/source");
             java.nio.file.Files.createDirectories(world.resolve("data/biyi_atlas_terrain/x.art.nbt.gallery"));
-            String json="{\"Regions\":{\"schema\":2,\"list\":[]},\"Roads\":{\"schema\":2,\"list\":[]},\"Places\":{\"schema\":2,\"list\":[]}}";
+            String json="{\"Regions\":{\"schema\":2,\"list\":[]},\"Roads\":{\"schema\":2,\"list\":[{\"id\":\"retired\"}]},\"Places\":{\"schema\":2,\"list\":[]}}";
             java.nio.file.Files.writeString(world.resolve("data/biyi_atlas_content.json"),json);
             java.nio.file.Files.write(world.resolve("data/biyi_atlas_terrain/x.art.nbt.gallery/index.nbt"),new byte[]{1,2,3});
+            var terrain=world.resolve("data/biyi_atlas_terrain");
+            java.nio.file.Files.writeString(terrain.resolve("x.art.nbt"),"archived");
+            java.nio.file.Files.writeString(terrain.resolve("x.nbt"),"published");
+            var playable=ProjectBundle.inspect(ProjectBundle.exportForPlayers(world,game,game.resolve("player.biyi.zip")));
+            check(playable.containsKey("terrain/x.nbt") && playable.keySet().stream().noneMatch(k->k.contains(".art.nbt")),
+                    "玩家包保留地形，排除已封存图片");
+            check(!new String(playable.get("content.json"),java.nio.charset.StandardCharsets.UTF_8).contains("retired"),
+                    "玩家包不携带封存几何");
             var archive=game.resolve("biyi_atlas/projects/test.biyi.zip");ProjectBundle.export(world,game,archive);
+            var editable=ProjectBundle.inspect(archive);
+            check(editable.containsKey("terrain/x.art.nbt") && new String(editable.get("content.json"),
+                    java.nio.charset.StandardCharsets.UTF_8).contains("retired"),"可编辑工程保留归档内容");
             var target=game.resolve("saves/renamed");java.nio.file.Files.createDirectories(target.resolve("data/biyi_atlas_terrain"));
             java.nio.file.Files.writeString(target.resolve("data/biyi_atlas_terrain/stale.nbt"),"old");
             var backup=ProjectBundle.install(archive,target,game);

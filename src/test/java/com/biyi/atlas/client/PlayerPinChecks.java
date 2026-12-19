@@ -119,7 +119,25 @@ public final class PlayerPinChecks {
                 AtlasServerContent.applyRegions(java.util.List.of(geometry));
                 var marker=gate.toJson();
                 marker.addProperty("kind","place");
-                AtlasServerContent.applyElements("["+marker+"]",true);
+                var retired = com.google.gson.JsonParser.parseString("""
+                        {"kind":"road","id":"archived","points":[[0,0],[4,0]]}
+                        """).getAsJsonObject();
+                var road = com.biyi.atlas.map.AtlasRoad.fromJson(retired);
+                AtlasServerContent.applyElements("["+retired+","+marker+"]",true);
+                assert !content.roads().contains(road);
+                assert content.roadByKey(road.key()) == null;
+                content.addRoad(road);
+                try {
+                    var before = content.exportAuthoredBytes();
+                    var snapshot = content.bridgeSnapshot();
+                    assert !snapshot.has("Roads") && !snapshot.has("Maps") && !snapshot.has("ImageTransforms");
+                    assert snapshot.getAsJsonObject("Places").getAsJsonArray("list").size() > 0;
+                    assert snapshot.getAsJsonObject("Regions").getAsJsonArray("list").size() > 0;
+                    assert content.roadByKey(road.key()) != null;
+                    assert java.util.Arrays.equals(before, content.exportAuthoredBytes());
+                } finally {
+                    content.removeRoad(road);
+                }
                 var empty=java.util.List.<String>of();
                 content.discardRemoteView(java.util.List.of("bay"),empty,java.util.List.of(gate.key()));
                 AtlasServerContent.restoreAfterReload();

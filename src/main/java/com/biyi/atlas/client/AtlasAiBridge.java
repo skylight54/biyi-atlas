@@ -22,7 +22,7 @@ public final class AtlasAiBridge {
     public static String connectionBadge(){return System.currentTimeMillis()-heartbeat<10000?"MCP在线":"MCP待连接";}
     public static java.util.List<String> infoLines(){return java.util.List.of("最近操作："+action,"结果："+outcome,
             "最近处理："+(lastOperation==0?"尚无":java.time.Instant.ofEpochMilli(lastOperation).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0)),
-            AtlasMapSession.preparation(),AtlasPresentation.status(),"完整底图就绪后可导出AI美化素材","展示图失效时自动回到底图");}
+            AtlasMapSession.preparation(),AtlasMapSession.status());}
     private AtlasAiBridge(){}
     private static String digest(byte[] bytes)throws Exception{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
     public static void tick(){
@@ -87,20 +87,6 @@ public final class AtlasAiBridge {
                 }));
                 return;
             }
-            if(action.equals("export_art")){
-                if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图版本已改变");
-                var area=AtlasMapSession.active();
-                if(area==null||!area.id().equals(r.get("area").getAsString())||!AtlasMapSession.complete())throw new IllegalStateException("请先一键加载整个区域并等待完成");
-                var snapshot=new TerrainSurvey();snapshot.load(AtlasMapSession.terrain().save());
-                Path merged=content.exportMerged();if(merged==null)throw new IllegalStateException("导出地图失败");
-                Files.copy(merged,dir.resolve("map.json"),StandardCopyOption.REPLACE_EXISTING);
-                working=true;
-                java.util.concurrent.CompletableFuture.runAsync(()->{
-                    try{PresentationExporter.export(area,snapshot,dir.resolve("art-export"));result.addProperty("exportDirectory",dir.resolve("art-export").toString());result.addProperty("ok",true);outcome="AI底图与世界信息已导出";}
-                    catch(Exception e){result.addProperty("ok",false);result.addProperty("error",e.toString());outcome=e.getMessage();}
-                    finally{writeResponse(dir,result);working=false;}
-                });return;
-            }
             if(action.equals("mark_surveyed_tree")){
                 String revision=r.get("revision").getAsString();
                 if(!(mc.screen instanceof AtlasScreen editor) || !editor.isAuthorMode()
@@ -120,17 +106,6 @@ public final class AtlasAiBridge {
                 content.saveAuthored();
                 result.addProperty("landmark",place.key());
                 anchor=null;
-            }else if(r.get("action").getAsString().equals("road_style")){
-                if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图已改变，请重新拉取");
-                var road=content.roadByKeyPublic(r.get("road").getAsString());
-                if(road==null)throw new IllegalArgumentException("道路不存在");
-                int width=r.get("width").getAsInt(),rgb=r.get("rgb").getAsInt();
-                if(width<1||width>12||rgb<0||rgb>0xFFFFFF)throw new IllegalArgumentException("道路样式超出范围");
-                Files.createDirectories(dir.resolve("backups"));
-                Files.write(dir.resolve("backups/"+System.currentTimeMillis()+".json"),content.exportAuthoredBytes());
-                content.replaceRoad(road,new AtlasRoad(road.id(),road.name(),road.dimension(),road.layer(),road.region(),road.points(),width,rgb,r.get("dashed").getAsBoolean(),road.nodes(),road.branchOf()));
-                content.saveAuthored();
-                if(mc.player!=null)mc.player.displayClientMessage(net.minecraft.network.chat.Component.literal("AI已调整道路样式："+road.name()+"（原始内容已备份）"),false);
             }else if(action.equals("show_view")){
                 String mode=r.get("mode").getAsString(),panel=r.get("panel").getAsString();
                 if(!java.util.Set.of("author","player").contains(mode)||!java.util.Set.of("none","details","mcp","regions","view").contains(panel))throw new IllegalArgumentException("视图参数无效");
@@ -139,15 +114,6 @@ public final class AtlasAiBridge {
             }else if(action.equals("prepare_area")){
                 if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图版本已改变");
                 result.addProperty("prepareRequest",AtlasMapSession.prepare(r.get("area").getAsString()));
-            }else if(action.equals("import_art")){
-                if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图版本已改变");
-                var manifest=JsonParser.parseString(Files.readString(dir.resolve("art-upload.json"))).getAsJsonObject();
-                if(!manifest.get("area").getAsString().equals(r.get("area").getAsString()))throw new IllegalArgumentException("展示图区域不匹配");
-                byte[] png=Files.readAllBytes(dir.resolve("art-upload.png"));PresentationSpec.validatePng(png);
-                var art=new net.minecraft.nbt.CompoundTag();art.putByteArray("png",png);art.putString("shape",manifest.get("shape").getAsString());art.putString("base",manifest.get("base").getAsString());art.putString("name",manifest.has("variantName")?manifest.get("variantName").getAsString():"");
-                PresentationRegistration.fromManifest(manifest).writeTo(art);
-                com.biyi.atlas.net.AreaTerrainMessage.publishArt(r.get("area").getAsString(),art);
-                result.addProperty("artRequest","已提交，等待服务端版本校验");
             }else if(r.get("action").getAsString().equals("publish_area")){
                 if(!digest(content.exportAuthoredBytes()).equals(r.get("revision").getAsString()))throw new IllegalStateException("地图已改变，请重新拉取");
                 String id=r.get("area").getAsString();
@@ -155,8 +121,7 @@ public final class AtlasAiBridge {
                 AtlasMapSession.select(area);
                 result.addProperty("publishRequest",AtlasMapSession.publish(id));
             }else if(!r.get("action").getAsString().equals("capture"))throw new IllegalArgumentException("未知操作");
-            Path merged=content.exportMerged();if(merged==null)throw new IllegalStateException("导出地图失败");
-            Files.copy(merged,dir.resolve("map.json"),StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(dir.resolve("map.json"),content.bridgeSnapshot().toString(),StandardCharsets.UTF_8);
             result.addProperty("revision",digest(content.exportAuthoredBytes()));
             result.addProperty("capturedAt",System.currentTimeMillis());
             result.addProperty("screen",map?"atlas":preview?"player_preview":"hud");
@@ -167,9 +132,6 @@ public final class AtlasAiBridge {
             result.addProperty("receivedSamples",AtlasMapSession.terrain().size());
             result.addProperty("preparation",AtlasMapSession.preparation());
             result.addProperty("complete",AtlasMapSession.complete());
-            result.addProperty("presentation",AtlasPresentation.status());
-            result.addProperty("presentationChoice",AtlasMapSession.active()==null?"":AtlasPresentation.choiceLabel(AtlasMapSession.active().id()));
-            result.add("presentationRegistration",new Gson().toJsonTree(AtlasPresentation.registration()));
             result.addProperty("unlockReveal",mc.screen instanceof AtlasScreen screen?screen.revealStatus():"地图未打开");
             // 按需获取真实游戏帧，每次请求一次；不在每帧/定时循环截图。
             boolean capture=r.get("action").getAsString().equals("capture");

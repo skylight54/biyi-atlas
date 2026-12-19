@@ -25,7 +25,7 @@ public final class AtlasSettings {
 
     /** 是否绘制战争迷雾贴图。 */
     private static boolean fogEnabled = true;
-    /** 未解锁区域是否封锁其中的道路。 */
+    /** 仅保留配置文件中的历史偏好。 */
     private static boolean lockRoads = true;
     /** 未解锁区域是否封锁其中的路标。 */
     private static boolean lockWaypoints = true;
@@ -33,8 +33,6 @@ public final class AtlasSettings {
     private static boolean lockPlaces = true;
     /** 未解锁区域是否封锁其中的地点图（大型俯视图）。 */
     private static boolean lockImages = true;
-    /** 道路节点标记是否显示给玩家（**默认否**：节点是作者的编辑辅助，玩家不需要看）。 */
-    private static boolean showNodesToPlayers = false;
 
     enum Corner { 右上, 右下, 左下, 左上 }
     private static Corner corner = Corner.右上;
@@ -77,11 +75,6 @@ public final class AtlasSettings {
         return fogEnabled;
     }
 
-    public static boolean lockRoads() {
-        ensureLoaded();
-        return lockRoads;
-    }
-
     public static boolean lockWaypoints() {
         ensureLoaded();
         return lockWaypoints;
@@ -103,12 +96,6 @@ public final class AtlasSettings {
         save();
     }
 
-    public static void toggleLockRoads() {
-        ensureLoaded();
-        lockRoads = !lockRoads;
-        save();
-    }
-
     public static void toggleLockWaypoints() {
         ensureLoaded();
         lockWaypoints = !lockWaypoints;
@@ -121,15 +108,6 @@ public final class AtlasSettings {
         save();
     }
 
-    public static boolean showNodesToPlayers() {
-        return showNodesToPlayers;
-    }
-
-    public static void toggleShowNodesToPlayers() {
-        showNodesToPlayers = !showNodesToPlayers;
-        save();
-    }
-
     public static void toggleLockImages() {
         ensureLoaded();
         lockImages = !lockImages;
@@ -138,8 +116,8 @@ public final class AtlasSettings {
 
     public static String summary() {
         ensureLoaded();
-        return "迷雾 " + on(fogEnabled) + " · 锁路 " + on(lockRoads) + " · 锁路标 " + on(lockWaypoints)
-                + " · 锁地点 " + on(lockPlaces) + " · 锁地图图 " + on(lockImages);
+        return "迷雾 " + on(fogEnabled) + " · 锁路标 " + on(lockWaypoints)
+                + " · 锁地点 " + on(lockPlaces);
     }
 
     private static String on(boolean value) {

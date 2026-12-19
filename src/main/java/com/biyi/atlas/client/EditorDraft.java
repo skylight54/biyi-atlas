@@ -5,10 +5,9 @@ import java.util.List;
 
 /** Single-use geometry recovery scoped to the same live level and connection. */
 final class EditorDraft {
-    record Geometry(String dimension, int layer, String tool, String regionBrush, String roadBrush,
-                    double x, double z, double scale, List<double[]> road, List<double[]> region) {
+    record Geometry(String dimension, int layer, String tool, String regionBrush,
+                    double x, double z, double scale, List<double[]> region) {
         Geometry {
-            road = road.stream().map(double[]::clone).toList();
             region = region.stream().map(double[]::clone).toList();
         }
     }

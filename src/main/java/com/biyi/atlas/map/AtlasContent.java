@@ -1319,19 +1319,18 @@ public final class AtlasContent {
         return readOnly;
     }
 
-    /** 导出"合并后"的全部内容，作者可以直接把文件放进资源包的 atlas/ 目录。 */
-    public Path exportMerged() {
-        Path target = FMLPaths.CONFIGDIR.get().resolve(BiyiAtlas.MODID)
-                .resolve("exported").resolve(worldKey).resolve("content.json");
-        try {
-            Files.createDirectories(target.getParent());
-            Files.writeString(target, toJson(regions, places, roads, maps).toString(), StandardCharsets.UTF_8);
-            LOGGER.info("[BiyiAtlas] merged content exported to {}", target);
-            return target;
-        } catch (Exception e) {
-            LOGGER.warn("[BiyiAtlas] export failed: {}", e.toString());
-            return null;
+    /** The bridge exposes active map elements only. Full project saves retain archived data. */
+    public JsonObject bridgeSnapshot() {
+        JsonObject snapshot = toJson(regions, places, List.of(), List.of());
+        snapshot.remove("Roads");
+        snapshot.remove("Maps");
+        snapshot.remove("ImageTransforms");
+        snapshot.getAsJsonObject("Removed").remove("roads");
+        snapshot.getAsJsonObject("Removed").remove("maps");
+        for (var region : snapshot.getAsJsonObject("Regions").getAsJsonArray("list")) {
+            region.getAsJsonObject().remove("image");
         }
+        return snapshot;
     }
 
     private JsonObject toJson(Map<String, AtlasRegion> regionMap, Map<String, AtlasPlace> placeMap,

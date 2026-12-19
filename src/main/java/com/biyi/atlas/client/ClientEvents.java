@@ -42,7 +42,6 @@ public final class ClientEvents {
             uploadContent();
         }
         AtlasStorage.tickAutosave();
-        AtlasRoadRecorder.tick();
     }
 
     @SubscribeEvent
@@ -50,10 +49,8 @@ public final class ClientEvents {
         contentSync.reset();
         uploaded.reset();
         AtlasContentReloadListener.reloadNow();
-        // 把磁盘上已生成的地点俯视图重新注册成贴图（否则地图上是紫黑格）
-        // 映像图停用，不再加载旧大图贴图。
         CustomIcons.loadAll();
-        // 内容保存后通知服务端重读（否则新画的区域服务端不认识 → 解锁被拒、玩家看不到里面道路）
+        // 保存后同步区域定义与可见性。
         AtlasContent.setInstanceSaveListener(() -> {
             net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
             if (minecraft == null || minecraft.getConnection() == null) {
@@ -89,10 +86,8 @@ public final class ClientEvents {
         if (AtlasAuthoring.confirmed()) AtlasContent.get().saveAuthored();
         AtlasStorage.flushAndReset();
         AtlasTracker.clear();
-        AtlasRoute.clear();                  // 路线不参与存档，换世界即清（避开 Clairvoyance 的存档残留坑）
         AtlasServerView.clear();             // 服务端下发的可见性只对当前连接有效
         AtlasServerContent.clear();          // 服务端下发的区域几何同理
         AtlasAuthoring.reset();              // 权限状态只对当前连接有效
-        AtlasRoadRecorder.resetForLogout();   // 记录器静态状态跨存档残留（R2-D14）
     }
 }

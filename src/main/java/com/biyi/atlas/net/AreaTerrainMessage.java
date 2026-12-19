@@ -68,8 +68,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         send(1, area, tag, null);
         PENDING.put(area, operation);
     }
-    public static void publishArt(String area,CompoundTag tag){send(6,area,tag,null);}
-    public static void selectArt(String area,String id){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(8,area,0,0,1,id.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
     public static void prepare(String area){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(4,area,0,0,1,new byte[]{1}));}
     public static void cancelPrepare(){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(5,"",0,0,1,new byte[0]));}
     public static void progress(ServerPlayer player,String area,String text){
@@ -143,7 +141,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         ctx.enqueueWork(()->{
             ServerPlayer player=ctx.getSender();
             if(server){
-                if(player==null||m.mode==2)return;
+                if(player==null||m.mode==2||m.mode==6||m.mode==8)return; // Retired modes stay reserved.
                 if(m.mode==0||m.mode==4){
                     if(m.payload.length==1&&m.payload[0]==1)DETAIL_CLIENTS.add(player.getUUID());
                     else DETAIL_CLIENTS.remove(player.getUUID());
@@ -163,12 +161,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                     if (task != null && task.area().equals(m.area) && (task.state()==RegionPreparation.State.PAUSED || task.state()==RegionPreparation.State.PARTIAL))
                         RegionPreparation.resume(player,task.task());
                     else RegionPreparation.start(player,m.area);return;}
-                if(m.mode==8){
-                    try{PresentationStore.select(player,m.area,new String(m.payload,java.nio.charset.StandardCharsets.UTF_8));
-                        for(var online:player.server.getPlayerList().getPlayers())if(m.area.equals(ACTIVE.get(online.getUUID())))download(online,m.area);
-                    }catch(Exception error){player.displayClientMessage(net.minecraft.network.chat.Component.literal("切换方案失败："+error.getMessage()),false);}
-                    return;
-                }
                 if(m.mode==0){
 
                     if(!player.isCreative()&&!player.hasPermissions(2)&&!AtlasVisibilityService.visibleFor(player).contains(m.area)){
@@ -176,7 +168,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                     }
                     ACTIVE.put(player.getUUID(),m.area);download(player,m.area);return;
                 }
-                if(m.mode!=1&&m.mode!=6)return;
+                if(m.mode!=1)return;
                 if(!player.isCreative()&&!player.hasPermissions(2)){
                     player.displayClientMessage(net.minecraft.network.chat.Component.literal("底图发布被拒绝：需要创造模式或权限等级2"),false);return;
                 }
@@ -210,12 +202,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                 CompoundTag tag=NbtIo.read(new DataInputStream(new ByteArrayInputStream(raw)),new NbtAccounter(32L*1024*1024));
                 if(!server&&m.mode==9){
                     PublishClient.install(new String(tag.getByteArray("project"),java.nio.charset.StandardCharsets.UTF_8),tag.getString("revision"));return;
-                }
-                if(server&&m.mode==6){
-                    PresentationStore.store(player,m.area,tag);
-                    player.displayClientMessage(net.minecraft.network.chat.Component.literal("展示成品图已发布："+m.area),false);
-                    for(var online:player.server.getPlayerList().getPlayers())if(m.area.equals(ACTIVE.get(online.getUUID())))download(online,m.area);
-                    return;
                 }
                 if(server){
                     commitTerrain(player, m.area, tag);
@@ -415,9 +401,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             var view = visibleTerrain(published, AtlasRegionRegistry.entry(id), AtlasRegionRegistry.entries(),
                     AtlasVisibilityService.visibleFor(p), p.isCreative() || p.hasPermissions(2));
             var delivery = view.data();
-            var hidden = view.hidden();
-            try{com.biyi.atlas.server.PresentationStore.attach(p,id,delivery,hidden);}
-            catch(Exception optionalFailure){com.mojang.logging.LogUtils.getLogger().warn("可选展示图读取失败，继续发送保底地形 area={}",id,optionalFailure);}
             send(2,id,delivery,p);
         }catch(Exception error){
             com.mojang.logging.LogUtils.getLogger().error("读取区域底图失败 area={}",id,error);

@@ -217,7 +217,7 @@ public final class RegionModelScreen extends Screen {
         var target=AtlasTracker.buildingEntrance(objectName(selected),area.dimension(),
                 new AtlasTracker.Entrance(selected.id,area.id(),selected.entrance,floor==null?"":floor.label()));
         AtlasTracker.set(target);
-        if(AtlasTracker.target()==target){AtlasRoute.clear();minecraft.setScreen(null);}
+        if(AtlasTracker.target()==target){minecraft.setScreen(null);}
     }
     private void setEntrance(BlockPos pos){
         if(preview||selected==null||Objects.equals(selected.entrance,pos))return;

@@ -23,7 +23,7 @@ public final class AtlasVisibility {
 
     /** 要素类型：不同类型的"未解锁区域封锁"由设置分别控制。 */
     public enum Kind {
-        ROAD, NODE, PLACE, WAYPOINT, IMAGE, MARKER, REGION
+        PLACE, WAYPOINT, IMAGE, MARKER, REGION
     }
 
     private AtlasVisibility() {
@@ -32,7 +32,6 @@ public final class AtlasVisibility {
     /** 该类型在"未解锁区域"里是否要被封锁（读全局设置）。 */
     public static boolean kindLocked(Kind kind) {
         return switch (kind) {
-            case ROAD, NODE -> AtlasSettings.lockRoads();
             case WAYPOINT -> AtlasSettings.lockWaypoints();
             case PLACE -> AtlasSettings.lockPlaces();
             case IMAGE -> AtlasSettings.lockImages();

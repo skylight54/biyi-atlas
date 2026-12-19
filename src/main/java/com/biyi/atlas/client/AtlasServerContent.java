@@ -3,7 +3,6 @@ package com.biyi.atlas.client;
 import com.biyi.atlas.map.AtlasContent;
 import com.biyi.atlas.map.AtlasPlace;
 import com.biyi.atlas.map.AtlasRegion;
-import com.biyi.atlas.map.AtlasRoad;
 import com.biyi.atlas.net.RegionGeometryMessage;
 import com.mojang.logging.LogUtils;
 import net.minecraft.resources.ResourceLocation;
@@ -100,25 +99,9 @@ public final class AtlasServerContent {
                 built.size(), added);
     }
 
-    /** 服务端来源的道路 key → 逐段可见性掩码（1=可见、0=不可见）。 */
-    private static final java.util.Map<String, String> ROAD_MASKS = new java.util.LinkedHashMap<>();
-    private static final Map<String,AtlasRoad> SERVER_ROADS = new LinkedHashMap<>();
     private static final Map<String,AtlasPlace> SERVER_PLACES = new LinkedHashMap<>();
 
-    /** 服务端是否允许这条路的这一段（服务端给了掩码就以此为准）。 */
-    public static boolean maskAllows(String roadKey, int segment) {
-        String mask = ROAD_MASKS.get(roadKey);
-        if (mask == null || segment < 0 || segment >= mask.length()) {
-            return true;   // 没有掩码：服务端只下发了可见内容，按可见处理
-        }
-        return mask.charAt(segment) == '1';
-    }
-
-    public static boolean hasMask(String roadKey) {
-        return ROAD_MASKS.containsKey(roadKey);
-    }
-
-    /** 应用服务端下发的道路/地点（已按本玩家过滤；reset=true 时先清上一轮）。 */
+    /** 应用服务端下发的地标（已按本玩家过滤；reset=true 时先清上一轮）。 */
     public static void applyElements(String json, boolean reset) {
         if(!AtlasAuthoring.known()){
             if(reset)pendingElements.clear();
@@ -130,10 +113,8 @@ public final class AtlasServerContent {
             entrances.clear();
             models.clear();
             localFloors.clear();
-            if(!AtlasAuthoring.allowed())content.discardRemoteView(java.util.List.of(),new ArrayList<>(SERVER_ROADS.keySet()),new ArrayList<>(SERVER_PLACES.keySet()));
-            content.clearServerElements(new ArrayList<>(SERVER_ROADS.keySet()), new ArrayList<>(SERVER_PLACES.keySet()));
-            ROAD_MASKS.clear();
-            SERVER_ROADS.clear();
+            if(!AtlasAuthoring.allowed())content.discardRemoteView(java.util.List.of(),java.util.List.of(),new ArrayList<>(SERVER_PLACES.keySet()));
+            content.clearServerElements(java.util.List.of(), new ArrayList<>(SERVER_PLACES.keySet()));
             SERVER_PLACES.clear();
         }
         if (json == null || json.isEmpty()) {
@@ -146,7 +127,6 @@ public final class AtlasServerContent {
             LOGGER.warn("[BiyiAtlas] 解析服务端元素失败: {}", error.toString());
             return;
         }
-        int roads = 0;
         int places = 0;
         for (com.google.gson.JsonElement element : array) {
             if (!element.isJsonObject()) {
@@ -186,20 +166,6 @@ public final class AtlasServerContent {
                 }catch(RuntimeException badFloor){
                     LOGGER.warn("[BiyiAtlas] 无效的服务端楼层定义：{}",badFloor.toString());
                 }
-            } else if ("road".equals(kind)) {
-                AtlasRoad road = AtlasRoad.fromJson(object);
-                if (road == null) {
-                    continue;
-                }
-                String mask = net.minecraft.util.GsonHelper.getAsString(object, "serverMask", "");
-                if (!mask.isEmpty()) {
-                    ROAD_MASKS.put(road.key(), mask);
-                }
-                SERVER_ROADS.put(road.key(),road);
-                if(!AtlasAuthoring.allowed()){content.acceptServerRoad(road);roads++;continue;}
-                if (content.addServerRoad(road)) {
-                    roads++;
-                }
             } else if ("npcRemove".equals(kind)) {
                 PlayerMarkers.remove(object.get("key").getAsString());
             } else if ("place".equals(kind)) {
@@ -223,22 +189,19 @@ public final class AtlasServerContent {
                 }
             }
         }
-        LOGGER.info("[BiyiAtlas] 收到服务端元素：新增 {} 条路（带段掩码 {}），{} 个地点",
-                roads, ROAD_MASKS.size(), places);
+        LOGGER.debug("[BiyiAtlas] 收到服务端地标 {} 个", places);
     }
 
     // Resource packs may reload long after login. Reattach only the current connection's
-    // filtered objects, leaving live NPCs, quest progress and road masks untouched.
+    // filtered objects, leaving live NPCs and quest progress untouched.
     static void restoreAfterReload() {
         if (!AtlasAuthoring.known()) return;
         AtlasContent content = AtlasContent.get();
         if (AtlasAuthoring.confirmed()) {
             SERVER_REGIONS.values().forEach(content::addServerRegion);
-            SERVER_ROADS.values().forEach(content::addServerRoad);
             SERVER_PLACES.values().forEach(content::addServerPlace);
         } else {
             SERVER_REGIONS.values().forEach(content::acceptServerRegion);
-            SERVER_ROADS.values().forEach(content::acceptServerRoad);
             SERVER_PLACES.values().forEach(content::acceptServerPlace);
         }
     }
@@ -251,12 +214,10 @@ public final class AtlasServerContent {
         localFloors.clear();
         pendingRegions=null;pendingElements.clear();
         AtlasContent.get().removeServerRegions(SERVER_REGIONS.keySet());
-        AtlasContent.get().clearServerElements(new ArrayList<>(SERVER_ROADS.keySet()),
+        AtlasContent.get().clearServerElements(java.util.List.of(),
                 new ArrayList<>(SERVER_PLACES.keySet()));
         SERVER_REGIONS.clear();
-        SERVER_ROADS.clear();
         SERVER_PLACES.clear();
-        ROAD_MASKS.clear();
     }
 
     public static int size() {

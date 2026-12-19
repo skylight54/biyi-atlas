@@ -35,22 +35,17 @@ class BridgeChecks(unittest.TestCase):
             self.assertIn("pending",call(root,"read_map",{"request_id":"old"})["content"][0]["text"])
             result=call(root,"read_map",{"request_id":"new"})
             self.assertFalse(any(x["type"]=="image" for x in result["content"]))
-    def test_invalid_style(self):
+    def test_archived_tools_are_unavailable(self):
+        from atlas_mcp import TOOLS
+        names = {tool["name"] for tool in TOOLS}
+        self.assertTrue({"prepare_area","publish_area","capture_map","survey_structure"} <= names)
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ValueError):call(Path(tmp),"style_road",{"width":0,"rgb":0,"dashed":False})
-    def test_presentation_registration_manifest_is_preserved(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)/"bridge"
-            manifest=Path(tmp)/"manifest.json";png=Path(tmp)/"art.png"
-            matrix=[1.006,-.002,-.003,-.005,1.078,-.004]
-            document={"area":"region_2","base":"original-base","shape":"original-shape","registration":matrix}
-            manifest.write_text(json.dumps(document),encoding="utf-8");png.write_bytes(b"test-image-bytes")
-            call(root,"import_presentation",{"area":"region_2","revision":"rev","manifest_path":str(manifest),"png_path":str(png)})
-            self.assertEqual(json.loads((root/"art-upload.json").read_text(encoding="utf-8")),document)
-            self.assertEqual((root/"art-upload.png").read_bytes(),png.read_bytes())
-            request=json.loads((root/"request.json").read_text(encoding="utf-8"))
-            self.assertEqual(request["action"],"import_art")
-            self.assertNotIn("png_path",request)
+            for name in ("style_road","export_art_bundle","import_presentation"):
+                self.assertNotIn(name,names)
+                with self.assertRaisesRegex(ValueError,"Unknown tool"):
+                    call(Path(tmp),name,{})
+            self.assertFalse(list(Path(tmp).iterdir()))
+
     def test_stdio_handshake(self):
         with tempfile.TemporaryDirectory() as tmp:
             requests='\n'.join(json.dumps(x) for x in [{"jsonrpc":"2.0","id":1,"method":"initialize"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}])+'\n'

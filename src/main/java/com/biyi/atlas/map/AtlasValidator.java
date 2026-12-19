@@ -20,12 +20,11 @@ import java.util.Set;
  *
  * <p>当前规则：</p>
  * <ul>
- *   <li>R01 孤儿引用：地点/道路/地点图声明的区域 id 不存在</li>
+ *   <li>R01 孤儿引用：地点/地点图声明的区域 id 不存在</li>
  *   <li>R02 悬空父：区域的 parent 不存在</li>
  *   <li>R03 父链成环</li>
  *   <li>R04 重复 id / 空 id</li>
  *   <li>R06 业务不变量：名称为空、区域顶点不足</li>
- *   <li>R07 道路拓扑：支线父线/父节点丢失、节点下标越界、零长段</li>
  * </ul>
  */
 public final class AtlasValidator {
@@ -100,7 +99,6 @@ public final class AtlasValidator {
         checkRegionCycles(content, findings);
         checkDuplicateIds(content, findings);
         checkBusinessInvariants(content, findings);
-        checkRoadTopology(content, findings);
         return new Report(findings);
     }
 
@@ -120,11 +118,6 @@ public final class AtlasValidator {
         for (AtlasPlace place : content.places()) {
             if (missing(place.region(), known)) {
                 findings.add(error("R01", "地点引用了不存在的区域", place.name(), place.region()));
-            }
-        }
-        for (AtlasRoad road : content.roads()) {
-            if (missing(road.region(), known)) {
-                findings.add(error("R01", "道路引用了不存在的区域", road.name(), road.region()));
             }
         }
         for (AtlasMapImage image : content.maps()) {
@@ -209,32 +202,6 @@ public final class AtlasValidator {
             ResourceLocation dimension = region.dimension();
             if (dimension == null) {
                 findings.add(error("R06", "区域维度非法", region.name()));
-            }
-        }
-        for (AtlasRoad road : content.roads()) {
-            if (road.points().size() < 2) {
-                findings.add(error("R06", "道路顶点不足 2 个", road.name()));
-            }
-        }
-    }
-
-    // ------------------------------------------------------------ R07
-
-    private static void checkRoadTopology(AtlasContent content, List<Finding> findings) {
-        for (AtlasRoad road : content.roads()) {
-            for (AtlasRoadNode node : road.nodes()) {
-                if (node.index() < 0 || node.index() >= road.points().size()) {
-                    findings.add(error("R07", "道路节点下标越界", road.name(), node.name()));
-                }
-            }
-            if (!road.branchOf().isEmpty()) {
-                String[] parts = road.branchOf().split("#");
-                AtlasRoad parent = parts.length > 0 ? content.roadByKey(parts[0]) : null;
-                if (parent == null) {
-                    findings.add(error("R07", "支线找不到父线", road.name(), road.branchOf()));
-                } else if (parts.length > 1 && parent.nodeById(parts[1]) == null) {
-                    findings.add(error("R07", "支线的父节点已丢失", road.name(), parts[1]));
-                }
             }
         }
     }

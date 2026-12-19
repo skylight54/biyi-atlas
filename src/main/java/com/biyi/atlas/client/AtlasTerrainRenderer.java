@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiPredicate;
 
-/** 地形先画、道路后画；仅用 blit 与显式矩形裁剪，兼容原工作端的渲染约束。 */
+/** 仅用 blit 与显式矩形裁剪，兼容原工作端的渲染约束。 */
 public final class AtlasTerrainRenderer {
     private static final ResourceLocation PIXEL = new ResourceLocation(BiyiAtlas.MODID, "textures/atlas/pixel.png");
     private record Cell(int x, int z, int sample) {}

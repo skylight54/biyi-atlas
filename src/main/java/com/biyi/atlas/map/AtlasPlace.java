@@ -72,7 +72,7 @@ public record AtlasPlace(String name, String type, ResourceLocation dimension, i
                 alwaysLabel, interactive,markerId,tags,blockY,binding);
     }
 
-    /** 是否可交互：false = 纯装饰（玩家不能追踪/传送/规划路线，也不可点选）。 */
+    /** 是否可交互：false = 纯装饰（玩家不能追踪/传送，也不可点选）。 */
     public AtlasPlace withInteractive(boolean newInteractive) {
         return new AtlasPlace(name, type, dimension, layer, region, x, z, icon, rgb, description,
                 alwaysLabel, newInteractive,markerId,tags,blockY,binding);

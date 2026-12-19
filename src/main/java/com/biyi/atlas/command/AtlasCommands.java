@@ -25,7 +25,6 @@ import net.minecraftforge.fml.common.Mod;
  * 服务端命令，方便整合包作者和地图作者测试与脚本调用：
  * <ul>
  *     <li>{@code /biyi_atlas open} —— 让执行者打开地图</li>
- *     <li>{@code /biyi_atlas give [玩家]} —— 发放地图物品</li>
  * </ul>
  */
 @Mod.EventBusSubscriber(modid = BiyiAtlas.MODID)
@@ -129,11 +128,6 @@ public final class AtlasCommands {
                         .then(Commands.argument("target", EntityArgument.player())
                                 .requires(source -> source.hasPermission(2))
                                 .executes(context -> open(EntityArgument.getPlayer(context, "target")))))
-                .then(Commands.literal("give")
-                        .executes(context -> give(context.getSource().getPlayerOrException(), false))
-                        .then(Commands.argument("target", EntityArgument.player())
-                                .requires(source -> source.hasPermission(2))
-                                .executes(context -> give(EntityArgument.getPlayer(context, "target"), true))))
                 .then(Commands.literal("wand")
                         .requires(source -> source.hasPermission(2))
                         .executes(context -> wand(context.getSource().getPlayerOrException(), false))
@@ -301,17 +295,6 @@ public final class AtlasCommands {
     private static int open(ServerPlayer player) {
         AtlasNetwork.sendOpen(player, null);
         player.displayClientMessage(Component.literal("已为你打开避役地图"), false);
-        return 1;
-    }
-
-    private static int give(ServerPlayer player, boolean other) {
-        ItemStack stack = new ItemStack(ModItems.ATLAS.get());
-        if (!player.getInventory().add(stack)) {
-            player.drop(stack, false);
-        }
-        player.displayClientMessage(Component.literal(other
-                ? "已发放 1 张避役地图"
-                : "已获得 1 张避役地图"), false);
         return 1;
     }
 }

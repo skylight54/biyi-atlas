@@ -36,9 +36,6 @@ final class EditorObjectTree extends Screen {
             String kind = "author_waypoint".equals(place.type()) ? "作者路标" : "共享地标";
             objects.computeIfAbsent(place.region(), k -> new ArrayList<>()).add(new Row(kind + " · " + place.name(), place));
         }
-        for (var road : content.roadsAt(dimension, layer)) {
-            objects.computeIfAbsent(road.region(), k -> new ArrayList<>()).add(new Row("道路 · " + road.name(), road));
-        }
         Map<String,List<AtlasRegion>> children = new HashMap<>();
         for (var r : regions) children.computeIfAbsent(r.parent(), k -> new ArrayList<>()).add(r);
         Set<String> seen = new HashSet<>();
