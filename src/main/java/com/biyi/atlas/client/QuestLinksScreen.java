@@ -113,7 +113,7 @@ final class QuestLinksScreen extends Screen {
                 line(g,role,w-51,py+5,45,point.issue().isEmpty()?BRASS:0xffffa580);
                 line(g,point.area()+" · "+p.layer()+" 层  "+(int)Math.floor(p.x())+" / "+(int)Math.floor(p.z()),px,py+18,rw,MUTED);
             }
-            hint=picking?"点选后编排，保存路标才生效":"左键定位 · 右键编辑 · 接 / 行 / 交 / 完 为显示阶段";
+            hint=picking?"点选后编排，保存路标才生效":"左键定位 · 右键编辑 · 接取 / 进行 / 交付 / 空闲";
             if(points.size()>rightCap)line(g,(right+1)+"–"+Math.min(right+rightCap,points.size())+"/"+points.size(),w-72,h-15,66,BRASS);
         }else line(g,"没有匹配的任务",px,62,rw,MUTED);
         rule(g,x+8,x+w-8,y+h-22);

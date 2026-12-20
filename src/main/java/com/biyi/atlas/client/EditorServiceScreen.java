@@ -25,7 +25,8 @@ final class EditorServiceScreen extends Screen {
         }));
         addRenderableWidget(new Control(x+10,y+93,half,19,"导出可编辑工程",()->export(false)));
         addRenderableWidget(new Control(x+16+half,y+93,half,19,"导出玩家包",()->export(true)));
-        addRenderableWidget(new Control(x+10,y+135,w-20,19,"返回工作台",this::onClose));
+        addRenderableWidget(new Control(x+10,y+135,half,19,"检查 GitHub 更新",()->{AtlasUpdates.request();minecraft.setScreen(new AtlasDisplaySettingsScreen(editor,this));}));
+        addRenderableWidget(new Control(x+16+half,y+135,half,19,"返回工作台",this::onClose));
     }
 
     private void export(boolean playable){

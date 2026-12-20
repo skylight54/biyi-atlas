@@ -19,7 +19,6 @@ public final class ModCreativeTabs {
                     .title(Component.translatable("itemGroup.biyi_atlas"))
                     .icon(() -> new ItemStack(ModItems.REGION_LICENSE.get()))
                     .displayItems((parameters, output) -> {
-                        output.accept(ModItems.MAP_WAND.get());
                         output.accept(ModItems.WAYPOINT_WAND.get());
 
                         output.accept(ModItems.REGION_LICENSE.get());

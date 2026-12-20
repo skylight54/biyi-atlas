@@ -73,6 +73,9 @@ public final class CnpcQuests {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){warn(error);}
         return result;
     }
+    static Object quest(int id) throws ReflectiveOperationException {
+        return API==null?null:API.get.invoke(API.instance.get(null),id);
+    }
     static String title(int id){
         if(API==null)return "";
         try{
@@ -104,6 +107,7 @@ public final class CnpcQuests {
         if(!player.isCreative()&&!player.hasPermissions(2))return;
         var list=catalog();
         var links=incoming();
+        var byName=new HashMap<String,List<Integer>>();
         JsonArray batch=new JsonArray();
         var header=new JsonObject();header.addProperty("kind","questSource");
         header.addProperty("status",!PRESENT?"未安装":API==null?"接口不兼容":"已连接");
@@ -116,8 +120,40 @@ public final class CnpcQuests {
                 var ids=new JsonArray();parents.forEach(ids::add);row.add("incoming",ids);
             }
             completion(entry.getKey(),row);batch.add(row);
+            if(row.has("recipient")&&!row.get("recipient").getAsString().isBlank())
+                byName.computeIfAbsent(row.get("recipient").getAsString(),k->new ArrayList<>()).add(entry.getKey());
             if(batch.size()>=64){send(player,batch);batch=new JsonArray();}
         }
+        if(!batch.isEmpty())send(player,batch);
+        if(API!=null)try{sendLinks(player,byName);}catch(RuntimeException error){warn(error);}
+    }
+    // Author-only, including conditional branches that this player cannot open.
+    private static void sendLinks(ServerPlayer player,Map<String,List<Integer>> byName){
+        String raw=AtlasRegionRegistry.rawContentText(player.server);
+        if(raw==null||raw.isBlank())return;
+        var places=AtlasElementService.section(JsonParser.parseString(raw).getAsJsonObject(),"Places","places");
+        if(places==null||!places.isJsonArray())return;
+        var graph=new CnpcDialogs();
+        var batch=new JsonArray();
+        for(var item:places.getAsJsonArray())try{
+            var p=com.biyi.atlas.map.AtlasPlace.fromJson(item.getAsJsonObject());
+            if(p==null||!p.isNpc()||p.binding().entity()==null||
+                    p.binding().mode()==com.biyi.atlas.map.NpcBinding.Mode.STORY)continue;
+            var level=player.server.getLevel(net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.DIMENSION,p.dimension()));
+            if(level==null)continue;
+            var uuid=p.binding().entity();
+            var actor=CnpcVisibility.actor(level,uuid,level.getEntity(uuid));
+            if(actor==null)continue;
+            var roles=new TreeMap<Integer,String>();
+            for(int id:graph.routes(actor,null).linked())roles.put(id,"自动接");
+            for(int id:byName.getOrDefault(actor.name(),List.of()))roles.merge(id,"自动交",(a,b)->"自动接交");
+            for(var e:roles.entrySet()){
+                var row=new JsonObject();row.addProperty("kind","questLink");row.addProperty("key",p.key());
+                row.addProperty("id",e.getKey());row.addProperty("role",e.getValue());batch.add(row);
+                if(batch.size()>=64){send(player,batch);batch=new JsonArray();}
+            }
+        }catch(RuntimeException error){warn(error);}
         if(!batch.isEmpty())send(player,batch);
     }
     // Optional metadata. Older forks may expose progress without the recipient fields.

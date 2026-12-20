@@ -28,7 +28,7 @@ import java.util.Optional;
  * <ol>
  *     <li>模组内置 {@code assets/biyi_atlas/atlas/{regions,places,roads}.json}</li>
  *     <li>整合包配置 {@code config/biyi_atlas/{regions,places,roads}.json}</li>
- *     <li>游戏内用地图魔杖编辑的内容 {@code <gameDir>/biyi_atlas/authored/<世界>/content.json}</li>
+ *     <li>游戏内用作者工作台编辑的内容 {@code <gameDir>/biyi_atlas/authored/<世界>/content.json}</li>
  * </ol>
  */
 public final class AtlasContent {

@@ -81,6 +81,7 @@ tasks.named('processResources', ProcessResources).configure {
 }
 
 tasks.named('jar', Jar).configure {
+    from('LICENSE.md')
     manifest {
         attributes([
                 'Specification-Title'     : mod_id,
@@ -110,7 +111,7 @@ tasks.register('verifyTerrain', JavaExec) {
     mainClass = 'com.biyi.atlas.map.TerrainChecks'
 }
 
-def checkpointChecks = ['HudPreferenceChecks', 'PlayerPinChecks', 'EditorChecks'].collect { check ->
+def checkpointChecks = ['HudPreferenceChecks', 'PlayerPinChecks', 'EditorChecks', 'ReleaseChecks'].collect { check ->
     tasks.register("run${check}", JavaExec) {
         dependsOn tasks.named('testClasses')
         classpath = sourceSets.test.output + sourceSets.main.output + sourceSets.test.compileClasspath

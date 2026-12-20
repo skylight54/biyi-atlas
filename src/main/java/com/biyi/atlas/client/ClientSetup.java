@@ -17,8 +17,7 @@ public final class ClientSetup {
     public static void onClientSetup(FMLClientSetupEvent event) {
         ClientBridge.setAtlasOpener(AtlasScreen::open);
         ClientBridge.setAuthorOpener(AtlasScreen::openAuthor);
-        ClientBridge.setWaypointHooks(AtlasWaypoints::placeAt, AtlasWaypoints::cycleType);
-        ClientBridge.setBestiaryAdder(AtlasBestiary::addEntry);
+        ClientBridge.setWaypointPlacer(AtlasWaypoints::placeAt);
         event.enqueueWork(ClientSetup::registerMenuOverlayRule);
     }
 

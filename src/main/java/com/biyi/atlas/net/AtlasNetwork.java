@@ -10,7 +10,7 @@ import net.minecraftforge.network.simple.SimpleChannel;
 /** 服务端 → 客户端的两类消息：打开地图、解锁区域。 */
 public final class AtlasNetwork {
 
-    private static final String PROTOCOL = "7";
+    private static final String PROTOCOL = "8";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(BiyiAtlas.MODID, "main"),

@@ -39,11 +39,14 @@ final class QuestSimulationScreen extends PlayerAtlasScreen {
     }
     @Override protected boolean simulation(){return true;}
     private boolean blocked(){
-        return !gates&&(!source.binding().condition().isBlank()||stage==Stage.AVAILABLE);
+        return !gates&&!source.binding().condition().isBlank();
+    }
+    private MarkerState state(){
+        return quest.markerState(stage,gates);
     }
     private AtlasPlace resolved(){
         if(blocked()||!MarkerTags.resolve(AtlasContent.get().markerTags(),source.tags()).visible())return null;
-        return quest.source()==Source.LEGACY?source:quest.render(source,stage);
+        return quest.source()==Source.LEGACY?source:quest.renderMarker(source,state());
     }
     @Override protected List<AtlasPlace> mapPlaces(ResourceLocation dim,int layer){
         var list=super.mapPlaces(dim,layer);
@@ -54,7 +57,7 @@ final class QuestSimulationScreen extends PlayerAtlasScreen {
     }
     @Override protected int markerNameColor(AtlasPlace p,int fallback){
         if(!source.key().equals(p.key()))return super.markerNameColor(p,fallback);
-        Integer custom=quest.source()==Source.LEGACY?null:quest.style(stage).color();
+        Integer custom=quest.source()==Source.LEGACY||state().objective==null?null:quest.style(stage).color();
         if(custom==null)custom=MarkerTags.resolve(AtlasContent.get().markerTags(),source.tags()).color();
         return custom==null?fallback:0xff000000|custom;
     }
@@ -64,12 +67,21 @@ final class QuestSimulationScreen extends PlayerAtlasScreen {
         g.pose().pushPose();g.pose().translate(0,0,30);
         panel(g,5,5,Math.min(210,width-158),21);
         g.drawString(font,font.plainSubstrByWidth("剧情模拟 · "+source.name(),Math.min(196,width-172)),11,11,BRASS,false);
-        String status=blocked()?"前置或附加条件未满足":!MarkerTags.resolve(AtlasContent.get().markerTags(),source.tags()).visible()
-                ?"标签规则隐藏":p==null?"本阶段隐藏":!simulationVisible(p)?"区域未显示或等待底图":p.name()+"  ·  "+(quest.source()==Source.LEGACY?"条件满足":stage.label);
+        String status;
+        if(blocked())status="附加条件未满足 · 隐藏路标";
+        else if(!MarkerTags.resolve(AtlasContent.get().markerTags(),source.tags()).visible())status="标签规则隐藏";
+        else if(p==null)status="本阶段隐藏";
+        else if(!simulationVisible(p))status="区域未显示或等待底图";
+        else{
+            String label=state().label();
+            if(quest.source()==Source.LEGACY)label="条件满足";
+            else if(state()==MarkerState.IDLE)label=stage==Stage.DONE?"已交付 · 空闲":"前置未满足 · 空闲";
+            status=p.name()+"  ·  "+label;
+        }
         panel(g,width/2-128,height-53,256,22);
         g.drawCenteredString(font,font.plainSubstrByWidth(status,218),width/2,height-46,p==null?MUTED:markerNameColor(source,TEXT));
         if(p!=null&&simulationVisible(p))AtlasMapSymbols.marker(g,p.icon(),width/2-125,height-50,16);
-        gate.setMessage(Component.literal("前置 · "+(gates?"满足":"不满足")));
+        gate.setMessage(Component.literal((source.binding().condition().isBlank()?"前置":"条件")+" · "+(gates?"满足":"不满足")));
         for(int i=0;i<4;i++)buttons.get(i).selected(stage.ordinal()==i);
         for(var b:buttons)b.render(g,mx,my,dt);
         g.pose().popPose();

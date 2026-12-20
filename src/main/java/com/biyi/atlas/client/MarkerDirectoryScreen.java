@@ -42,7 +42,10 @@ final class MarkerDirectoryScreen extends Screen {
         for(int i=0;i<titles.length;i++){
             int choice=i;
             tabs.add(addRenderableWidget(new Control(x+8+i*size,y+26,size-3,17,titles[i],()->{
-                if(choice==3)minecraft.setScreen(new QuestLinksScreen(this,parent,dimension));
+                if(choice==3){
+                    minecraft.player.connection.sendCommand("biyi_atlas quest_refresh");
+                    minecraft.setScreen(new QuestLinksScreen(this,parent,dimension));
+                }
                 else if(choice==2)scan(radius);
                 else {tab=choice;scroll=0;feedback="";search.setValue("");refresh();}
             })));

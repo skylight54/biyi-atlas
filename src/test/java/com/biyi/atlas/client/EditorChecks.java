@@ -82,9 +82,26 @@ public final class EditorChecks {
         var old=new NpcBinding(NpcBinding.Mode.STORY,"adam_start,!adam_done",null);
         json.add("npcBinding",old.json());
         assert !old.json().has("quest")&&NpcBinding.read(json).equals(old);
+        var npc=new com.biyi.atlas.map.AtlasPlace("商人","npc",net.minecraft.resources.ResourceLocation.tryParse("minecraft:overworld"),
+                0,"village",12,34,"shop",0x334455,"杂货铺",true,true,"npc1","商店",72,b);
+        var idle=q.markerState(Stage.AVAILABLE,false);
+        assert idle==QuestDisplay.MarkerState.IDLE&&idle.objective==null;
+        assert q.markerState(Stage.DONE,true)==idle;
+        assert q.renderMarker(npc,idle)==npc;
+        assert q.render(npc,Stage.DONE).icon().equals("shop");
+        assert q.markerState(Stage.AVAILABLE,true).objective==Stage.AVAILABLE;
+        assert q.markerState(Stage.READY,false).objective==Stage.READY;
+        assert q.markerState(Stage.ACTIVE,false).objective==Stage.ACTIVE;
+        assert q.markerState(null,false)==QuestDisplay.MarkerState.HIDDEN;
         var styles=new java.util.ArrayList<>(q.styles());
+        styles.set(3,new QuestDisplay.Style(true,"quest_done",0xb6c0c5));
+        var migrated=new QuestDisplay(q.source(),49,"adam",styles);
+        assert migrated.style(Stage.DONE).color()==null&&migrated.render(npc,Stage.DONE)==npc;
         styles.set(3,new QuestDisplay.Style(false,"",null));
-        assert new QuestDisplay(q.source(),49,"adam",styles).render(null,Stage.DONE)==null;
+        var hidden=new QuestDisplay(q.source(),49,"adam",styles);
+        assert hidden.render(npc,Stage.DONE)==null;
+        assert hidden.markerState(Stage.AVAILABLE,false)==QuestDisplay.MarkerState.HIDDEN;
+        assert hidden.markerState(Stage.AVAILABLE,true).objective==Stage.AVAILABLE;
     }
 
     private static void checkNpcRules(){

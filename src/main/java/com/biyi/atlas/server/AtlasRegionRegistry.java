@@ -44,13 +44,13 @@ public final class AtlasRegionRegistry {
                         boolean defaultUnlocked, boolean mapArea, boolean childLocksContent,
                         int lineRgb, int fillRgb, int fillAlpha, double labelX, double labelZ,
                         boolean showOutlineWhenLocked, java.util.List<double[]> outline, String image,
-                        String dimension,int layer,String labelText) {
+                        String dimension,int layer,String labelText,com.biyi.atlas.map.RegionPass pass) {
         public Entry(String id,String name,String parent,String unlockType,String unlockId,
                      boolean defaultUnlocked,boolean mapArea,boolean childLocksContent,
                      int lineRgb,int fillRgb,int fillAlpha,double labelX,double labelZ,
                      boolean showOutlineWhenLocked,java.util.List<double[]> outline,String image){
             this(id,name,parent,unlockType,unlockId,defaultUnlocked,mapArea,childLocksContent,lineRgb,fillRgb,fillAlpha,
-                    labelX,labelZ,showOutlineWhenLocked,outline,image,"minecraft:overworld",0,name);
+                    labelX,labelZ,showOutlineWhenLocked,outline,image,"minecraft:overworld",0,name,com.biyi.atlas.map.RegionPass.DEFAULT);
         }
     }
 
@@ -228,7 +228,7 @@ public final class AtlasRegionRegistry {
                     readOutline(object),
                     GsonHelper.getAsString(object, "image", ""),
                     GsonHelper.getAsString(object,"dimension","minecraft:overworld"),GsonHelper.getAsInt(object,"layer",0),
-                    GsonHelper.getAsString(object,"labelText",GsonHelper.getAsString(object,"name",id))));
+                    GsonHelper.getAsString(object,"labelText",GsonHelper.getAsString(object,"name",id)),com.biyi.atlas.map.RegionPass.read(object)));
         }
     }
 

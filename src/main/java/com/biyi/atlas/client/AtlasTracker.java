@@ -49,7 +49,18 @@ public final class AtlasTracker {
         trackedPin=pin;
         privatePin=own;
     }
+    // CNPC can hide the giver before the recipient is loaded. Keep only the opaque
+    // group for a bounded handoff. No stale NPC position is exposed during the gap.
+    private record Handoff(String group,ResourceLocation dimension,long deadline){}
+    private static Handoff waiting;
     static boolean active() { return target != null; }
+    static void receivedObjective(ResourceLocation dim,String group){
+        if(waiting==null)return;
+        if(System.nanoTime()-waiting.deadline>=0){waiting=null;return;}
+        if(!waiting.group.equals(group)||!waiting.dimension.equals(dim))return;
+        var options=PlayerMarkers.objectives(dim,group);
+        if(!options.isEmpty())trackPlace(options.get(0).place(),group);
+    }
     private static com.biyi.atlas.map.AtlasPlace trackedPlace;
     private static String quest="";
     private static String previousStage="";
@@ -73,10 +84,15 @@ public final class AtlasTracker {
                 trackedPlace!=null&&trackedPlace.isNpc()?2.25:.5);
     }
     public static void trackPlace(com.biyi.atlas.map.AtlasPlace p){
+        trackPlace(p,PlayerMarkers.group(p));
+    }
+    static String trackedGroup(com.biyi.atlas.map.AtlasPlace p){return tracking(p)?quest:"";}
+    static void trackPlace(com.biyi.atlas.map.AtlasPlace p,String group){
+        var row=PlayerMarkers.objective(p,group);
         set(new Target(p.name(),p.dimension(),p.x(),p.z(),p.rgb(),p.isTeleport()));
         trackedPlace=p;
-        previousStage=PlayerMarkers.stage(p);
-        if(!previousStage.equals("已完成"))quest=PlayerMarkers.group(p);
+        previousStage=row==null?PlayerMarkers.stage(p):row.stage();
+        if(row!=null)quest=row.group();
     }
 
     private AtlasTracker() {
@@ -89,16 +105,20 @@ public final class AtlasTracker {
         var p=trackedPlace;
         if(p!=null){
             var live=PlayerMarkers.current(p);
-            if(!quest.isEmpty()&&(live==null||!quest.equals(PlayerMarkers.group(live))||
-                    !previousStage.equals(PlayerMarkers.stage(live)))){
+            var row=PlayerMarkers.objective(live,quest);
+            if(!quest.isEmpty()&&(row==null||!previousStage.equals(row.stage()))){
                 var options=PlayerMarkers.objectives(p.dimension(),quest);
-                if(options.isEmpty()){clear();return null;}
-                live=options.get(0);
-                trackPlace(live);
+                if(options.isEmpty()){
+                    var pending=new Handoff(quest,p.dimension(),System.nanoTime()+10_000_000_000L);
+                    clear();waiting=pending;
+                    return null;
+                }
+                live=options.get(0).place();
+                trackPlace(live,quest);
             }
             if(live==null||!live.interactive()||!AtlasVisibility.visible(AtlasVisibility.Kind.PLACE,live.region(),
                     live.x(),live.z(),false,live.dimension(),live.layer()))clear();
-            else if(!p.equals(live))trackPlace(live);
+            else if(!p.equals(live))trackPlace(live,quest);
         }
         return target;
     }
@@ -112,7 +132,7 @@ public final class AtlasTracker {
     }
 
     public static void set(Target newTarget) {
-        quest="";previousStage="";trackedPlace=null;trackedPin=null;target = newTarget;
+        waiting=null;quest="";previousStage="";trackedPlace=null;trackedPin=null;target = newTarget;
     }
 
     public static void clear() {

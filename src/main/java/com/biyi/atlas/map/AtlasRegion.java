@@ -25,7 +25,7 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
                           boolean showOutlineWhenLocked, String unlockType, String unlockId,
                           boolean defaultUnlocked, String image, List<BestiaryEntry> bestiary,
                           String parent, boolean mapArea, boolean childLocksContent, List<LocalFloor> localFloors,
-                          List<BlockPos> entranceMarks) {
+                          List<BlockPos> entranceMarks, RegionPass pass) {
 
     /** Floor numbers are local to this region. Zero is the implicit surface. */
     public record LocalFloor(int number, String name, int minY, int maxY) {
@@ -50,17 +50,17 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
                           boolean defaultUnlocked, String image, List<BestiaryEntry> bestiary,
                           String parent, boolean mapArea, boolean childLocksContent) {
         this(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
-                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,List.of(),List.of());
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,List.of(),List.of(),RegionPass.DEFAULT);
     }
 
     public AtlasRegion withLocalFloors(List<LocalFloor> floors) {
         return new AtlasRegion(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
-                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,floors,entranceMarks);
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,floors,entranceMarks,pass);
     }
 
     public AtlasRegion withEntranceMarks(List<BlockPos> marks) {
         return new AtlasRegion(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
-                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,localFloors,marks);
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,localFloors,marks,pass);
     }
 
     public static final String UNLOCK_LICENSE = "license";
@@ -122,37 +122,43 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
     public AtlasRegion withBasic(String newName, String newLabelText, String newUnlockId, String newImage) {
         return new AtlasRegion(id, newName, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 newLabelText, labelX, labelZ, showOutlineWhenLocked, unlockType, newUnlockId,
-                defaultUnlocked, newImage, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
+                defaultUnlocked, newImage, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks,pass);
     }
 
     public AtlasRegion withOwner(String newParent, boolean newMapArea, boolean newChildLocksContent) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, newParent, newMapArea, newChildLocksContent, localFloors, entranceMarks);
+                defaultUnlocked, image, bestiary, newParent, newMapArea, newChildLocksContent, localFloors, entranceMarks,pass);
     }
 
     public AtlasRegion withLayer(int newLayer) {
         return new AtlasRegion(id, name, dimension, newLayer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
+                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks,pass);
+    }
+
+    public AtlasRegion withPass(RegionPass next){
+        return new AtlasRegion(id,name,dimension,layer,outline,lineRgb,fillRgb,fillAlpha,labelText,labelX,labelZ,
+                showOutlineWhenLocked,unlockType,unlockId,defaultUnlocked,image,bestiary,parent,mapArea,childLocksContent,
+                localFloors,entranceMarks,next);
     }
 
     public AtlasRegion withFlags(boolean outlineWhenLocked, boolean defaultOpen) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, outlineWhenLocked, unlockType, unlockId,
-                defaultOpen, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
+                defaultOpen, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks,pass);
     }
 
     public AtlasRegion withBestiary(List<BestiaryEntry> newBestiary) {
         return new AtlasRegion(id, name, dimension, layer, outline, lineRgb, fillRgb, fillAlpha,
                 labelText, labelX, labelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, newBestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
+                defaultUnlocked, image, newBestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks,pass);
     }
 
     public AtlasRegion withOutline(List<double[]> newOutline, double newLabelX, double newLabelZ) {
         return new AtlasRegion(id, name, dimension, layer, newOutline, lineRgb, fillRgb, fillAlpha,
                 labelText, newLabelX, newLabelZ, showOutlineWhenLocked, unlockType, unlockId,
-                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks);
+                defaultUnlocked, image, bestiary, parent, mapArea, childLocksContent, localFloors, entranceMarks,pass);
     }
 
     // ------------------------------------------------------------ JSON
@@ -196,6 +202,7 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
         unlock.addProperty("id", unlockId);
         object.add("unlock", unlock);
         object.addProperty("defaultUnlocked", defaultUnlocked);
+        pass.save(object);
         if (image != null && !image.isEmpty()) {
             object.addProperty("image", image);
         }
@@ -294,6 +301,6 @@ public record AtlasRegion(String id, String name, ResourceLocation dimension, in
                 bestiary,
                 parent,
                 mapArea,
-                !object.has("childLocksContent") || object.get("childLocksContent").getAsBoolean(), floors, List.copyOf(marks));
+                !object.has("childLocksContent") || object.get("childLocksContent").getAsBoolean(), floors, List.copyOf(marks),RegionPass.read(object));
     }
 }

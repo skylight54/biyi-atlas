@@ -16,24 +16,25 @@ public final class AtlasWaypoints {
     private AtlasWaypoints() {
     }
 
-    /** 潜行右键空气：循环切换要放置的路标类型。 */
-    public static void cycleType(ItemStack stack) {
-        WaypointType current = WaypointWandItem.typeOf(stack);
-        WaypointType next = current.next();
-        WaypointWandItem.setType(stack, next);
-        message("路标类型：" + next.label() + "（右键 NPC 即可标注）");
-    }
-
     /** 右键实体：按当前位置与名称生成路标。 */
     public static void placeAt(Entity entity) {
         Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.player == null || minecraft.level == null) {
+        if (minecraft.player == null || minecraft.level == null || entity==null) {
             return;
         }
         ItemStack stack = minecraft.player.getMainHandItem();
         WaypointType type = WaypointWandItem.typeOf(stack);
-        var marker=NpcScanner.record(entity,type);
-        message(marker==null?"请在创造模式下以作者身份选择 NPC":"已记录 NPC · "+marker.name()+" · "+marker.coordinates());
+        if(!NpcScanner.canEdit()){message("需要创造模式和作者权限");return;}
+        var marker=com.biyi.atlas.map.AtlasContent.get().places().stream()
+                .filter(p->p.isNpc()&&entity.getUUID().equals(p.binding().entity())
+                        &&p.dimension().equals(entity.level().dimension().location()))
+                .min(java.util.Comparator.comparingDouble(p->entity.distanceToSqr(p.x(),entity.getY(),p.z())))
+                .orElseGet(()->NpcScanner.record(entity,type));
+        if(marker==null){message("请在创造模式下以作者身份选择 NPC");return;}
+        var editor=new EditorAtlasScreen();
+        minecraft.setScreen(editor);
+        editor.focusMarker(marker,null);
+        minecraft.setScreen(new MarkerEditScreen(editor,marker));
     }
 
     private static void message(String text) {

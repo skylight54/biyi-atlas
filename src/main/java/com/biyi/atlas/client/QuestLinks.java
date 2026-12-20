@@ -20,7 +20,7 @@ final class QuestLinks {
         if(q.source()==Source.LEGACY)return "条件";
         var names=new ArrayList<String>();
         for(Stage s:Stage.values())if(q.style(s).visible())names.add(switch(s){
-            case AVAILABLE->"接";case ACTIVE->"行";case READY->"交";case DONE->"完";
+            case AVAILABLE->"接";case ACTIVE->"行";case READY->"交";case DONE->"闲";
         });
         return names.size()==4?"全阶段":names.isEmpty()?"隐藏":String.join("·",names);
     }
@@ -40,7 +40,16 @@ final class QuestLinks {
         var prefixes=new HashMap<String,Set<Integer>>();
         for(int id:PlayerMarkers.quests.keySet())groups.put("#"+id,new ArrayList<>());
         for(var p:content.places()){
-            if(!p.isNpc()||p.binding().mode()!=NpcBinding.Mode.STORY)continue;
+            if(!p.isNpc())continue;
+            if(p.binding().mode()!=NpcBinding.Mode.STORY){
+                var links=PlayerMarkers.autoLinks.get(p.key());
+                if(links!=null){
+                    var point=describe(content,p);
+                    links.forEach((id,role)->groups.computeIfAbsent("#"+id,k->new ArrayList<>())
+                            .add(new Point(p,point.area(),role,point.issue())));
+                }
+                continue;
+            }
             var q=p.binding().quest();
             if(q.source()==Source.DUAL)prefixes.computeIfAbsent(q.prefix(),k->new HashSet<>()).add(q.id());
             String key=q.usesCnpc()?"#"+q.id():q.source()==Source.TAG?"Tag "+q.prefix():"条件 "+p.binding().condition();
@@ -67,7 +76,9 @@ final class QuestLinks {
                     if(prefixes.get(q.prefix()).size()>1)issues.add("前缀冲突 "+q.prefix());
                 }
                 if(q.source()==Source.CNPC&&PlayerMarkers.questStatus.equals("未安装"))issues.add("缺少 CNPC");
-                if(q.style(Stage.READY).visible()&&point.issue.isEmpty()){
+                if(point.stages.startsWith("自动")){
+                    if(point.stages.endsWith("交")&&point.issue.isEmpty()){match=true;ready=true;}
+                }else if(q.style(Stage.READY).visible()&&point.issue.isEmpty()){
                     ready=true;
                     if(point.place.name().equals(recipient))match=true;
                 }

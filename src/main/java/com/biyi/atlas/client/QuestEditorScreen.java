@@ -131,10 +131,11 @@ final class QuestEditorScreen extends Screen {
         }
         rebuildWidgets();
     }
+    private int styleGap(){return Math.max(18,Math.min(33,(h-(h>=207?130:106))/4));}
     private void appearance(){
-        int gap=Math.min(33,(h-132)/4);
+        int gap=styleGap();
         int size=(w-24)/3;
-        if(source!=Source.LEGACY){
+        if(source!=Source.LEGACY&&h>=207){
             button(9,h-62,size,"仅接取点",()->stagePreset(Stage.AVAILABLE));
             button(12+size,h-62,size,"仅交付点",()->stagePreset(Stage.READY));
             button(15+2*size,h-62,size,"全阶段显示",()->stagePreset(null));
@@ -146,6 +147,7 @@ final class QuestEditorScreen extends Screen {
                 if(!readColors())return;
                 styles.set(idx,new Style(!s.visible(),s.icon(),styles.get(idx).color()));rebuildWidgets();
             }).selected(s.visible());
+            if(stage==Stage.DONE)continue;
             var ids=List.of(stage.icon,"","npc","flag","portal","shop","tower","camp","quest");
             var names=List.of("阶段图标","原图标","人物","旗帜","传送门","商店","哨塔","营地","问号");
             int current=ids.indexOf(s.icon());
@@ -200,7 +202,7 @@ final class QuestEditorScreen extends Screen {
     private String renderRequirements(GuiGraphics g,int mx,int my){
         if(!cnpc()||id()<0){
             text(g,"请先选择 CNPC 或双源任务。",10,65,TEXT);
-            text(g,"原版 Tag 任务可在「附加条件」选择前置的 _done 标签。",10,85,MUTED);
+            text(g,"Tag 附加条件控制整个路标的可见性。",10,85,MUTED);
             return "";
         }
         var list=choices();limit=Math.max(0,list.size()-capacity);scroll=Math.min(scroll,limit);
@@ -285,18 +287,23 @@ final class QuestEditorScreen extends Screen {
                 String t=terms.get(i).replaceFirst("^!","");
                 text(g,font.plainSubstrByWidth(t,w-130),69,92+(i-scroll)*20,TEXT);
             }
-            hint="条件独立于进度来源，适用于剧情前置或排除";
+            hint="附加条件未满足时隐藏整个路标 · 前置任务只影响接取";
         }else if(tab==2){
             text(g,"阶段",10,50,MUTED);text(g,"可见",75,50,MUTED);text(g,"图标",117,50,MUTED);text(g,"名字色号",w-117,50,MUTED);
             for(var stage:Stage.values()){
-                int i=stage.ordinal(),py=65+i*Math.min(33,(h-132)/4);
+                int i=stage.ordinal(),py=65+i*styleGap();
                 var style=styles.get(i);String icon=style.icon().isEmpty()?poi.icon():style.icon();
                 if(!AtlasMapSymbols.marker(g,icon,x+8,y+py,16))
                     g.blit(AtlasScreen.iconTexture(icon),x+8,y+py,16,16,0f,0f,32,32,32,32);
+                if(stage==Stage.DONE){
+                    text(g,"空闲",27,py+5,TEXT);
+                    text(g,"原路标图标 · 继承标签颜色",117,py+5,MUTED);
+                    continue;
+                }
                 String rgb=colors.get(i).getValue();
                 text(g,stage.label,27,py+5,rgb.matches("#?[A-Fa-f0-9]{6}")?0xff000000|Integer.parseInt(rgb.replace("#",""),16):TEXT);
             }
-            hint=source==Source.LEGACY?"仅条件模式沿用原样式":"留空继承标签颜色 · 标签隐藏始终优先";
+            hint=source==Source.LEGACY?"仅条件模式沿用原样式":"前置未满足或已交付时进入空闲 · 隐藏规则优先";
         }else{
             var list=matches();limit=Math.max(0,list.size()-capacity);scroll=Math.min(limit,scroll);
             for(int i=scroll;i<list.size()&&i<scroll+capacity;i++){

@@ -51,6 +51,9 @@ public final class AtlasElementService {
             if (!item.isJsonObject()) continue;
             var region = item.getAsJsonObject();
             String owner = GsonHelper.getAsString(region, "id", "");
+            if(!GsonHelper.getAsBoolean(region,"showLockedName",true)&&!GsonHelper.getAsString(region,"parent","").isBlank()){
+                var flag=new JsonObject();flag.addProperty("kind","hideLockedName");flag.addProperty("region",owner);out.add(flag);
+            }
             if (!visible.contains(owner)) continue;
             if (!GsonHelper.getAsString(region,"parent","").isBlank() && region.has("localFloors") && region.get("localFloors").isJsonArray()){
                 for(var floor:region.getAsJsonArray("localFloors")){

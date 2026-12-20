@@ -110,7 +110,7 @@ public final class AtlasCommands {
                         .then(Commands.argument("target",EntityArgument.player())
                                 .executes(c->questCopyAll(c,false))
                                 .then(Commands.literal("apply").executes(c->questCopyAll(c,true)))))
-                .then(Commands.literal("quest_refresh").requires(source->source.hasPermission(2))
+                .then(Commands.literal("quest_refresh").requires(source->source.hasPermission(2)||source.getEntity() instanceof ServerPlayer p&&p.isCreative())
                         .executes(c->{CnpcQuests.refresh(c.getSource().getPlayerOrException());return 1;}))
                 .then(Commands.literal("quest_copy").requires(source->source.hasPermission(2))
                         .then(Commands.argument("target",EntityArgument.player())
@@ -128,11 +128,6 @@ public final class AtlasCommands {
                         .then(Commands.argument("target", EntityArgument.player())
                                 .requires(source -> source.hasPermission(2))
                                 .executes(context -> open(EntityArgument.getPlayer(context, "target")))))
-                .then(Commands.literal("wand")
-                        .requires(source -> source.hasPermission(2))
-                        .executes(context -> wand(context.getSource().getPlayerOrException(), false))
-                        .then(Commands.argument("target", EntityArgument.player())
-                                .executes(context -> wand(EntityArgument.getPlayer(context, "target"), true))))
                 .then(Commands.literal("author")
                         .requires(source -> source.hasPermission(2))
                         .executes(context -> author(context.getSource().getPlayerOrException(), false))
@@ -268,27 +263,18 @@ public final class AtlasCommands {
     }
 
     private static int unlock(ServerPlayer player, String region) {        AtlasUnlockManager.grant(player, region);
-        player.displayClientMessage(Component.literal("已解锁区域：" + region), false);
+        player.displayClientMessage(Component.literal("已提交区域解锁"), false);
         return 1;
     }
 
     private static int license(ServerPlayer player, String region) {
-        ItemStack stack = RegionLicenseItem.forRegion(ModItems.REGION_LICENSE.get(), region);
+        ItemStack stack = RegionLicenseItem.issue(player,ModItems.REGION_LICENSE.get(), region);
+        if(stack.isEmpty())return 0;
+        var issuedName=stack.getHoverName();
         if (!player.getInventory().add(stack)) {
             player.drop(stack, false);
         }
-        player.displayClientMessage(Component.literal("已发放许可证：" + region), false);
-        return 1;
-    }
-
-    private static int wand(ServerPlayer player, boolean other) {
-        ItemStack stack = new ItemStack(ModItems.MAP_WAND.get());
-        if (!player.getInventory().add(stack)) {
-            player.drop(stack, false);
-        }
-        player.displayClientMessage(Component.literal(other
-                ? "已发放 1 支地图魔杖"
-                : "已获得 1 支地图魔杖（右键打开作者模式地图）"), false);
+        player.displayClientMessage(Component.literal("已发放许可证：" + issuedName.getString()), false);
         return 1;
     }
 

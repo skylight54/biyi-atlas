@@ -192,13 +192,13 @@ public final class AtlasUnlocks {
     /** 未解锁时给玩家看的提示文案。 */
     public static String lockedHint(String regionId) {
         AtlasRegion region = AtlasContent.get().regionById(regionId);
-        if (region == null) {
+        if (region == null || AtlasServerContent.conceal(region)) {
             return "未解锁";
         }
         if (AtlasRegion.UNLOCK_ADVANCEMENT.equals(region.unlockType())) {
             return "未解锁：" + region.name() + "（需完成进度）";
         }
-        return "未解锁：" + region.name() + "（需《" + region.unlockId() + "》许可证）";
+        return "未解锁：" + region.name() + "（需区域许可证）";
     }
 
     private static boolean advancementDone(String advancementId) {

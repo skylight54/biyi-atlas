@@ -171,9 +171,9 @@ final class MarkerEditScreen extends Screen {
         labelControl.setMessage(Component.literal("常显名称 · "+(label?"开":"关")));
         interactiveControl.setMessage(Component.literal("玩家可交互 · "+(interactive?"是":"否")));
         if(mode!=NpcBinding.Mode.STORY){
-            String hint=mode==NpcBinding.Mode.FOLLOW?"跟随已加载的实体 · 实体离线时隐藏":
+            String hint=mode==NpcBinding.Mode.FOLLOW?"跟随实体 · CNPC 自动关联 · 离线隐藏":
                     source.isNpc()&&source.binding().entity()==null?"手绘 NPC · 扫描附近或魔杖标记可启用实体跟随":
-                    source.isNpc()?"位置固定 · 可见性跟随绑定 NPC":
+                    source.isNpc()?"固定位置 · CNPC 自动关联 · 剧情驱动可覆盖":
                     "修改位置后自动归属 · Y 为世界高度，层为地图层";
             g.drawString(font,font.plainSubstrByWidth(hint,source.isNpc()?w-92:w),left,top+181,MUTED,false);
         }

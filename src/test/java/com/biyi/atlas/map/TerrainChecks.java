@@ -92,7 +92,7 @@ public final class TerrainChecks {
         var snapshot=source.tileSnapshot(0,0);source.put(10,10,100,TerrainSurvey.SNOW);
         check(TerrainSurvey.height(snapshot.get(10,10))==64,"后台烘焙快照与主线程修改隔离");
         var entry=new com.biyi.atlas.server.AtlasRegionRegistry.Entry("area","Area","","always","area",true,true,true,
-                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2,"亚当");
+                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2,"亚当",RegionPass.DEFAULT);
         var packet=com.biyi.atlas.net.RegionGeometryMessage.of(java.util.List.of(entry));
         var buffer=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try{

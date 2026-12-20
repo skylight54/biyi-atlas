@@ -37,13 +37,14 @@ public class PlayerAtlasScreen extends AtlasScreen {
     private boolean more,objectivesOpen;
     private int objectiveScroll;
     private String watching="";
-    private void focusObjective(AtlasPlace point){
+    private void focusObjective(PlayerMarkers.Objective row){
+        var point=row.place();
         var live=PlayerMarkers.received(point.key());
-        if(live==null||PlayerMarkers.stage(live).equals("已完成")||containing(live.x(),live.z())==null){notifyPlayer("该目标不在可查看的大区域内");return;}
+        if(live==null||PlayerMarkers.objective(live,row.group())==null||containing(live.x(),live.z())==null){notifyPlayer("该目标不在可查看的大区域内");return;}
         simulateAt(live);
         preview=null;pin=null;place=live;markerCount=1;own=false;more=false;objectivesOpen=false;
         if(selectedLayer!=0)centerWhenReady=null;
-        AtlasTracker.trackPlace(live);
+        AtlasTracker.trackPlace(live,row.group());
         watching=live.key();
     }
     private void objectives(GuiGraphics g, int right, int y){
@@ -57,20 +58,21 @@ public class PlayerAtlasScreen extends AtlasScreen {
         button(g,x+w-23,y+1,21,"×",()->objectivesOpen=false);
         if(list.isEmpty())g.drawCenteredString(font,"暂无可见任务目标",x+w/2,y+33,AtlasMapChrome.MUTED);
         for(int i=objectiveScroll;i<list.size()&&i<objectiveScroll+capacity;i++){
-            var p=list.get(i);
+            var row=list.get(i);var p=row.place();
             int top=y+21+(i-objectiveScroll)*36;
-            var hit=new Action(x+4,top,w-8,35,()->focusObjective(p));
+            var hit=new Action(x+4,top,w-8,35,()->focusObjective(row));
             actions.add(hit);
-            if(hit.hit(cursorX,cursorY)||AtlasTracker.tracking(p))g.fill(x+4,top,x+w-4,top+35,0xff39564d);
+            if(hit.hit(cursorX,cursorY)||row.group().equals(AtlasTracker.trackedGroup(p)))g.fill(x+4,top,x+w-4,top+35,0xff39564d);
             AtlasMapChrome.rule(g,x+6,x+w-7,top);
-            if(!AtlasMapSymbols.marker(g,p.icon(),x+7,top+8,16))drawMarker(g,p.icon(),x+15,top+23);
+            String icon=row.group().equals(PlayerMarkers.group(p))?p.icon():row.state().icon;
+            if(!AtlasMapSymbols.marker(g,icon,x+7,top+8,16))drawMarker(g,icon,x+15,top+23);
             int distance=(int)Math.round(Math.hypot(p.x()-minecraft.player.getX(),p.z()-minecraft.player.getZ()));
-            String heading=PlayerMarkers.stage(p)+" · "+p.name();
+            String heading=row.stage()+" · "+p.name();
             String length=distance+"m";
-            g.drawString(font,font.plainSubstrByWidth(heading,w-40-font.width(length)),x+27,top+6,PlayerMarkers.color(p,GOLD),false);
+            g.drawString(font,font.plainSubstrByWidth(heading,w-40-font.width(length)),x+27,top+6,row.group().equals(PlayerMarkers.group(p))?PlayerMarkers.color(p,GOLD):0xff000000|row.state().color,false);
             g.drawString(font,length,x+w-8-font.width(length),top+6,AtlasMapChrome.MUTED,false);
             var region=AtlasContent.get().regionById(p.region());
-            String extra=PlayerMarkers.questTitle(p);
+            String extra=row.title();
             if(extra.isEmpty())extra=region==null?p.coordinates():shortRegionLabel(region);
             if(p.blockY()!=null){
                 int dy=p.blockY()-minecraft.player.getBlockY();
@@ -302,7 +304,7 @@ public class PlayerAtlasScreen extends AtlasScreen {
             AtlasTracker.target();
             var live=AtlasTracker.trackedPlace();
             if(live==null||place==null||!place.key().equals(watching))watching="";
-            else if(!live.key().equals(watching)){watching="";focusObjective(live);}
+            else if(!live.key().equals(watching)){watching="";var next=PlayerMarkers.objective(live,AtlasTracker.trackedGroup(live));if(next!=null)focusObjective(next);}
         }
         actions.clear();labels.clear();mapIcons.clear();cursorX=mx;cursorY=my;
         g.fill(0,0,width,height,PAPER);
@@ -447,10 +449,10 @@ public class PlayerAtlasScreen extends AtlasScreen {
             int x=sx(focus.labelX())>width/2?5:width-w-5;
             AtlasMapChrome.panel(g,x,y,w,h);
             g.fill(x+1,y+5,x+3,y+16,AtlasMapChrome.BRASS);
-            g.drawString(font,font.plainSubstrByWidth(focus.name(),w-39),x+8,y+8,AtlasMapChrome.TEXT,false);
+            g.drawString(font,font.plainSubstrByWidth(!unlocked&&AtlasServerContent.conceal(focus)?"未解锁":focus.name(),w-39),x+8,y+8,AtlasMapChrome.TEXT,false);
             var data=AtlasStorage.get(dim);
             String progress=unlocked?PlayerMapLayout.progress(PlayerMarkers.at(dim,layer()),focus,
-                    p->AtlasVisibility.visible(AtlasVisibility.Kind.PLACE,p.region(),p.x(),p.z(),false,dim,layer()),data):"尚未解锁";
+                    p->AtlasVisibility.visible(AtlasVisibility.Kind.PLACE,p.region(),p.x(),p.z(),false,dim,layer()),data):(AtlasServerContent.conceal(focus)?"探索后显示区域名称":"尚未解锁");
             g.drawString(font,font.plainSubstrByWidth(progress,w-17),x+8,y+24,AtlasMapChrome.MUTED,false);
             if(preview!=null)button(g,x+w-22,y+3,20,"×",()->preview=null);
             if(chooseArea)button(g,x+4,y+37,w-8,focus.isChild()?"进入分区":"进入区域",AtlasMapChrome.Tone.PRIMARY,()->{
@@ -503,7 +505,7 @@ public class PlayerAtlasScreen extends AtlasScreen {
             directory.position(edge-panelWidth-6,menuY,panelWidth,height-menuY-24,false,directoryRows.size());
             directory.draw(g,font,mx,my,i->{
                 var region=directoryRows.get(i);
-                return new AtlasFloorMenu.Row(region.name(),AtlasVisibility.regionVisible(region.id())?
+                return new AtlasFloorMenu.Row(!AtlasVisibility.regionVisible(region.id())&&AtlasServerContent.conceal(region)?"未知区域":region.name(),AtlasVisibility.regionVisible(region.id())?
                         region.isChild()?"子区域":"大区域":"未解锁",region.equals(preview));
             });
         }
@@ -612,7 +614,7 @@ public class PlayerAtlasScreen extends AtlasScreen {
     private void drawRegionName(GuiGraphics g,AtlasRegion region,List<int[]> occupied){
         boolean locked=!AtlasVisibility.regionVisible(region.id());
         String suffix=locked?" · 未解锁":"";
-        String label=font.plainSubstrByWidth(shortRegionLabel(region),Math.min(116,width/3)-font.width(suffix))+suffix;
+        String label=locked&&AtlasServerContent.conceal(region)?"未解锁":font.plainSubstrByWidth(shortRegionLabel(region),Math.min(116,width/3)-font.width(suffix))+suffix;
         int w=font.width(label)+8;
         if(relief!=null&&region.isChild()&&!region.equals(preview)){
             if(camera.pixelsPerBlock()<.12)return;
@@ -714,6 +716,8 @@ public class PlayerAtlasScreen extends AtlasScreen {
             ax=icon.x;ay=icon.y;break;
         }
         String name=place!=null?place.name():pin.name(), desc=place!=null?place.description():pin.description();
+        var row=PlayerMarkers.objective(place,AtlasTracker.trackedGroup(place));
+        if(row!=null&&!row.detail().isBlank())desc=row.detail()+(desc.isBlank()?"":"\n"+desc);
         var lines=font.getSplitter().splitLines(desc,w-12,Style.EMPTY);
         int extra=markerCount>1?12:0;
         int shown=Math.min(4,lines.size()), h=73+shown*10+extra;
@@ -731,8 +735,8 @@ public class PlayerAtlasScreen extends AtlasScreen {
         var owner=place==null?null:AtlasContent.get().regionById(place.region());
         String detail=place!=null&&!place.tags().isBlank()?place.tags():owner!=null?shortRegionLabel(owner):area==null?"世界总览":area.name();
         if(place!=null&&place.isNpc()&&!PlayerMarkers.stage(place).isBlank()){
-            context=PlayerMarkers.stage(place);
-            String title=PlayerMarkers.questTitle(place);
+            context=row==null?PlayerMarkers.stage(place):row.stage();
+            String title=row==null?PlayerMarkers.questTitle(place):row.title();
             detail=!title.isBlank()?title:owner!=null?shortRegionLabel(owner):area==null?"世界总览":area.name();
         }
         String coord=place!=null?place.coordinates():"X "+(int)Math.floor(wx)+(pin.mapY()==null?"":"  Y≈"+Math.round(pin.mapY()))+"  Z "+(int)Math.floor(wz);
@@ -744,6 +748,8 @@ public class PlayerAtlasScreen extends AtlasScreen {
             if(i==shown-1 && shown<lines.size())line=font.plainSubstrByWidth(line,w-12-font.width("…"))+"…";
             g.drawString(font,line,x+6,y+48+extra+i*10,AtlasMapChrome.TEXT,false);
         }
+        if(row!=null&&shown<lines.size()&&cursorX>=x&&cursorX<x+w&&cursorY>=y+22&&cursorY<y+h-22)
+            g.renderTooltip(font,font.split(Component.literal(desc),Math.max(100,Math.min(260,width-40))),cursorX,cursorY);
         int actionY=y+h-22;
         button(g,x+w-21,y,21,"×",()->{place=null;pin=null;});
         if(pin!=null){

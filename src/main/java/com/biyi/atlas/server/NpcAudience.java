@@ -20,7 +20,43 @@ final class NpcAudience {
     private final Progress initial=new Progress();
     private Map<Integer,List<Integer>> incoming;
     private long questRevision;
+    private record Task(int id,QuestDisplay.Stage stage,String title,String detail){
+        void write(JsonObject row){
+            row.addProperty("questStage",stage.name());
+            row.addProperty("questGroup",group("cnpc/"+id));
+            row.addProperty("questTitle",title);
+            row.addProperty("questDetail",detail);
+        }
+    }
+    private static String group(String identity){
+        return UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
     private static final class Progress {
+        final CnpcDialogs dialogs=new CnpcDialogs();
+        Map<String,List<Integer>> recipients;
+        final Map<Integer,Task> tasks=new HashMap<>();
+        QuestDisplay.Stage stage(ServerPlayer player,int id){
+            return stages.computeIfAbsent(id,k->Optional.ofNullable(CnpcQuests.stage(player,k))).orElse(null);
+        }
+        Task task(ServerPlayer player,int id,QuestDisplay.Stage stage){
+            return tasks.computeIfAbsent(id,k->new Task(id,stage,CnpcQuests.title(id),CnpcJournal.detail(player,id,stage)));
+        }
+        List<Task> tasksFor(ServerPlayer player,CnpcDialogs.Actor actor){
+            if(actor==null)return List.of();
+            if(recipients==null)recipients=CnpcJournal.recipients(player);
+            var routes=dialogs.routes(actor,player);
+            var result=new ArrayList<Task>();
+            for(int id:recipients.getOrDefault(actor.name(),List.of())){
+                if(stage(player,id)==QuestDisplay.Stage.READY)result.add(task(player,id,QuestDisplay.Stage.READY));
+            }
+            for(int id:routes.linked()){
+                var state=stage(player,id);
+                if(state==QuestDisplay.Stage.ACTIVE||state==QuestDisplay.Stage.AVAILABLE&&routes.offered().contains(id))
+                    result.add(task(player,id,state));
+            }
+            result.sort(Comparator.<Task>comparingInt(t->-t.stage.ordinal()).thenComparingInt(Task::id));
+            return result.size()<=16?result:List.copyOf(result.subList(0,16));
+        }
         final Map<Integer,Optional<QuestDisplay.Stage>> stages=new HashMap<>();
         final Map<Integer,Boolean> finished=new HashMap<>();
     }
@@ -59,6 +95,7 @@ final class NpcAudience {
         final java.util.function.Predicate<Set<String>> condition;
         AtlasPlace last;
         QuestDisplay.Stage stage;
+        List<Task> tasks=List.of();
         int runtimeId;
         Entry(AtlasPlace source,Integer color,Set<String> visible){
             this.source=source;this.color=color;this.visible=visible;
@@ -71,6 +108,7 @@ final class NpcAudience {
             var b=source.binding();
             var poi=source;
             LivingEntity target=null;
+            CnpcDialogs.Actor actor=null;
             if(b.entity()!=null){
                 var level=player.server.getLevel(ResourceKey.create(Registries.DIMENSION,source.dimension()));
                 if(level==null)return null;
@@ -78,38 +116,52 @@ final class NpcAudience {
                 if(bound!=null&&!(bound instanceof LivingEntity))return null;
                 target=(LivingEntity)bound;
                 if(!author&&!CnpcVisibility.visible(level,player,b.entity(),target))return null;
+                if(!author)actor=CnpcVisibility.actor(level,b.entity(),target);
             }
             if(b.mode()==NpcBinding.Mode.STORY){
                 if(!condition.test(player.getTags()))return null;
                 if(b.quest().source()!=QuestDisplay.Source.LEGACY){
                     var next=b.quest().resolve(player.getTags(),CnpcQuests.installed(),
                             id->cache.stages.computeIfAbsent(id,k->Optional.ofNullable(CnpcQuests.stage(player,k))).orElse(null));
-                    if(next==null||!b.quest().style(next).visible())return null;
+                    boolean offerAllowed=true;
                     var quest=b.quest();
                     if(next==QuestDisplay.Stage.AVAILABLE&&quest.usesCnpc()){
+                        if(quest.gate()==QuestDisplay.Gate.AUTO&&actor!=null){
+                            var routes=cache.dialogs.routes(actor,player);
+                            if(routes.linked().contains(quest.id())&&!routes.offered().contains(quest.id()))offerAllowed=false;
+                        }
                         if(incoming==null||questRevision!=CnpcQuests.revision()){
                             incoming=CnpcQuests.incoming();
                             questRevision=CnpcQuests.revision();
                         }
-                        if(!quest.allowsOffer(incoming.getOrDefault(quest.id(),List.of()),
+                        offerAllowed=offerAllowed&&quest.allowsOffer(incoming.getOrDefault(quest.id(),List.of()),
                                 id->cache.finished.computeIfAbsent(id,k->CnpcQuests.installed()
-                                        ?CnpcQuests.finished(player,k):player.getTags().contains("cnpc_"+k+"_done"))))
-                            return null;
+                                        ?CnpcQuests.finished(player,k):player.getTags().contains("cnpc_"+k+"_done")));
                     }
-                    if(next==stage&&last!=null)return last;
-                    stage=next;poi=b.quest().render(source,next);
+                    var state=quest.markerState(next,offerAllowed);
+                    if(state==QuestDisplay.MarkerState.HIDDEN)return null;
+                    tasks=state.objective!=null&&quest.usesCnpc()&&CnpcQuests.installed()&&next!=QuestDisplay.Stage.AVAILABLE
+                            ?List.of(cache.task(player,quest.id(),next)):List.of();
+                    if(state.objective==stage&&last!=null)return last;
+                    stage=state.objective;
+                    poi=quest.renderMarker(source,state);
                 }else if(last!=null)return last;
+            }
+            if(b.mode()!=NpcBinding.Mode.STORY){
+                tasks=cache.tasksFor(player,actor);
+                stage=tasks.isEmpty()?null:tasks.get(0).stage;
+                var state=stage==null?QuestDisplay.MarkerState.IDLE:QuestDisplay.NONE.markerState(stage,true);
+                poi=QuestDisplay.NONE.renderMarker(source,state);
             }
             if(b.mode()==NpcBinding.Mode.FOLLOW){
                 if(target==null||target instanceof Player||!target.isAlive())return null;
                 runtimeId=target.getId();
                 double x=target.getBlockX()+.5,z=target.getBlockZ()+.5;
-                if(last!=null&&last.x()==x&&last.z()==z&&Objects.equals(last.blockY(),target.getBlockY()))return last;
                 poi=new AtlasPlace(source.name(),source.type(),source.dimension(),source.layer(),source.region(),x,z,
-                        source.icon(),source.rgb(),source.description(),source.alwaysLabel(),source.interactive(),
+                        poi.icon(),source.rgb(),source.description(),source.alwaysLabel(),source.interactive(),
                         source.markerId(),source.tags(),target.getBlockY());
             }
-            if(b.mode()==NpcBinding.Mode.FIXED&&last!=null)return last;
+            if(poi.equals(last))return last;
             String owner=AtlasElementService.innermostRegion(poi.x(),poi.z(),poi.dimension().toString(),poi.layer());
             if(!author&&owner!=null&&!owner.isBlank()&&!visible.contains(owner))return null;
             return poi;
@@ -126,13 +178,20 @@ final class NpcAudience {
             obj.addProperty("markerTravel",permitsTravel(source.tags()));
             Integer resolved=color;
             if(stage!=null){
-                obj.addProperty("questStage",stage.name());
-                var quest=source.binding().quest();
-                String identity=quest.usesCnpc()&&CnpcQuests.installed()?"cnpc/"+quest.id():"tag/"+quest.prefix();
-                obj.addProperty("questGroup",UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
-                if(quest.usesCnpc()&&stage!=QuestDisplay.Stage.AVAILABLE){
-                    String title=CnpcQuests.title(quest.id());
-                    if(!title.isBlank())obj.addProperty("questTitle",title);
+                if(!tasks.isEmpty()){
+                    tasks.get(0).write(obj);
+                    if(tasks.size()>1){
+                        var others=new JsonArray();
+                        for(var task:tasks.subList(1,tasks.size())){
+                            var row=new JsonObject();task.write(row);others.add(row);
+                        }
+                        obj.add("otherObjectives",others);
+                    }
+                }else{
+                    obj.addProperty("questStage",stage.name());
+                    var quest=source.binding().quest();
+                    String identity=quest.usesCnpc()&&CnpcQuests.installed()?"cnpc/"+quest.id():"tag/"+quest.prefix();
+                    obj.addProperty("questGroup",group(identity));
                 }
                 var custom=source.binding().quest().style(stage).color();
                 if(custom!=null)resolved=custom;
@@ -147,10 +206,11 @@ final class NpcAudience {
         var batch=new JsonArray();int size=0;
         var cache=new Progress();
         for(var e:list){
+            var oldTasks=e.tasks;
             var oldStage=e.stage;
             int oldId=e.runtimeId;
             var next=e.resolve(player,cache);
-            if(oldStage==e.stage && (next==null || oldId==e.runtimeId) && Objects.equals(e.last,next))continue;
+            if(oldTasks.equals(e.tasks)&&oldStage==e.stage && (next==null || oldId==e.runtimeId) && Objects.equals(e.last,next))continue;
             e.last=next;
             var item=e.packet();
             batch.add(item);size+=item.toString().length();

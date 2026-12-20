@@ -44,6 +44,10 @@ public final class AtlasServerContent {
     private AtlasServerContent() {
     }
     private static List<RegionGeometryMessage.Payload> pendingRegions;
+    private static final java.util.Set<String> hiddenNames=new java.util.HashSet<>();
+    static boolean conceal(AtlasRegion r){
+        return r.isChild()&&(!r.pass().showLockedName()||!AtlasAuthoring.confirmed()&&hiddenNames.contains(r.id()));
+    }
     private record Pending(String json,boolean reset){}
     private static final List<Pending> pendingElements=new ArrayList<>();
     public static void flushPending(){
@@ -112,7 +116,7 @@ public final class AtlasServerContent {
             PlayerMarkers.clear();
             entrances.clear();
             models.clear();
-            localFloors.clear();
+            localFloors.clear();hiddenNames.clear();
             if(!AtlasAuthoring.allowed())content.discardRemoteView(java.util.List.of(),java.util.List.of(),new ArrayList<>(SERVER_PLACES.keySet()));
             content.clearServerElements(java.util.List.of(), new ArrayList<>(SERVER_PLACES.keySet()));
             SERVER_PLACES.clear();
@@ -137,6 +141,10 @@ public final class AtlasServerContent {
             if("questSource".equals(kind)&&AtlasAuthoring.confirmed()){
                 PlayerMarkers.resetCatalog();
                 PlayerMarkers.questStatus=object.get("status").getAsString();
+            }else if("questLink".equals(kind)&&AtlasAuthoring.confirmed()){
+                PlayerMarkers.autoLinks.computeIfAbsent(object.get("key").getAsString(),k->new java.util.HashMap<>())
+                        .put(object.get("id").getAsInt(),object.get("role").getAsString());
+                PlayerMarkers.catalogRevision++;
             }else if("questEntry".equals(kind)&&AtlasAuthoring.confirmed()){
                 int id=object.get("id").getAsInt();
                 PlayerMarkers.quests.put(id,object.get("title").getAsString());
@@ -149,7 +157,9 @@ public final class AtlasServerContent {
                 if(object.has("recipient"))PlayerMarkers.recipients.put(id,object.get("recipient").getAsString());
                 if(object.has("instant")&&object.get("instant").getAsBoolean())PlayerMarkers.instant.add(id);
                 PlayerMarkers.catalogRevision++;
-            }else if ("entrance".equals(kind)) {
+            } else if("hideLockedName".equals(kind)){
+                hiddenNames.add(object.get("region").getAsString());
+            } else if ("entrance".equals(kind)) {
                 var xyz = object.getAsJsonArray("xyz");
                 entrances.computeIfAbsent(object.get("region").getAsString(), key -> new ArrayList<>())
                         .add(new net.minecraft.core.BlockPos(xyz.get(0).getAsInt(),xyz.get(1).getAsInt(),xyz.get(2).getAsInt()));
@@ -179,7 +189,7 @@ public final class AtlasServerContent {
                             net.minecraft.util.GsonHelper.getAsString(object,"questStage",""),
                             net.minecraft.util.GsonHelper.getAsString(object,"questTitle",""),
                             net.minecraft.util.GsonHelper.getAsString(object,"questGroup",""),
-                            net.minecraft.util.GsonHelper.getAsInt(object,"npcRuntimeId",0));
+                            net.minecraft.util.GsonHelper.getAsInt(object,"npcRuntimeId",0),object);
                     continue;
                 }
                 SERVER_PLACES.put(place.key(),place);
@@ -211,7 +221,7 @@ public final class AtlasServerContent {
         PlayerMarkers.clear();
         entrances.clear();
         models.clear();
-        localFloors.clear();
+        localFloors.clear();hiddenNames.clear();
         pendingRegions=null;pendingElements.clear();
         AtlasContent.get().removeServerRegions(SERVER_REGIONS.keySet());
         AtlasContent.get().clearServerElements(java.util.List.of(),

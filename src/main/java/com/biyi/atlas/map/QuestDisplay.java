@@ -33,13 +33,37 @@ public record QuestDisplay(Source source,int id,String prefix,List<Style> styles
         public final int color;
         Stage(String label,String icon,int color){this.label=label;this.icon=icon;this.color=color;}
     }
+    // DONE stays a real progress state for prerequisites and Tag snapshots. An idle
+    // marker sends no quest identity, so clients cannot infer hidden quest content.
+    public enum MarkerState {
+        AVAILABLE(Stage.AVAILABLE),ACTIVE(Stage.ACTIVE),READY(Stage.READY),IDLE(null),HIDDEN(null);
+        public final Stage objective;
+        MarkerState(Stage objective){this.objective=objective;}
+        public String label(){return this==IDLE?"空闲":this==HIDDEN?"隐藏":objective.label;}
+    }
+    public MarkerState markerState(Stage progress,boolean offerAllowed){
+        if(progress==null)return MarkerState.HIDDEN;
+        var state=switch(progress){
+            case AVAILABLE->offerAllowed?MarkerState.AVAILABLE:MarkerState.IDLE;
+            case ACTIVE->MarkerState.ACTIVE;
+            case READY->MarkerState.READY;
+            case DONE->MarkerState.IDLE;
+        };
+        var appearance=state==MarkerState.IDLE?style(Stage.DONE):style(progress);
+        return appearance.visible()?state:MarkerState.HIDDEN;
+    }
     public record Style(boolean visible,String icon,Integer color){}
-    public static final List<Style> DEFAULTS=Arrays.stream(Stage.values()).map(s->new Style(true,s.icon,s.color)).toList();
+    public static final List<Style> DEFAULTS=Arrays.stream(Stage.values()).map(s->s==Stage.DONE?new Style(true,"",null):new Style(true,s.icon,s.color)).toList();
     public static final QuestDisplay NONE=new QuestDisplay(Source.LEGACY,-1,"",DEFAULTS);
     public QuestDisplay{
-        styles=List.copyOf(styles);prefix=prefix.strip();
+        prefix=prefix.strip();
         prerequisites=List.copyOf(prerequisites);
         if(styles.size()!=Stage.values().length)throw new IllegalArgumentException("需要四个阶段");
+        // The fourth style was the completion badge. Keep any explicit visibility
+        // policy but inherit the marker icon and tag colour for both idle cases.
+        var normalized=new ArrayList<>(styles);
+        normalized.set(Stage.DONE.ordinal(),new Style(styles.get(Stage.DONE.ordinal()).visible(),"",null));
+        styles=List.copyOf(normalized);
     }
     public boolean valid(){
         boolean manual=gate==Gate.ANY||gate==Gate.ALL;
@@ -75,7 +99,12 @@ public record QuestDisplay(Source source,int id,String prefix,List<Style> styles
     }
     public Style style(Stage stage){return styles.get(stage.ordinal());}
     public AtlasPlace render(AtlasPlace p,Stage stage){
-        if(stage==null||!style(stage).visible())return null;
+        return renderMarker(p,markerState(stage,true));
+    }
+    public AtlasPlace renderMarker(AtlasPlace p,MarkerState state){
+        if(state==MarkerState.HIDDEN)return null;
+        if(state==MarkerState.IDLE)return p;
+        Stage stage=state.objective;
         var icon=style(stage).icon();
         return new AtlasPlace(p.name(),p.type(),p.dimension(),p.layer(),p.region(),p.x(),p.z(),icon.isEmpty()?p.icon():icon,
                 p.rgb(),p.description(),p.alwaysLabel(),p.interactive(),p.markerId(),p.tags(),p.blockY());

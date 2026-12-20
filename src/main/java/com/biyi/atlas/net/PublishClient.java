@@ -17,7 +17,19 @@ public final class PublishClient {
     private static byte[] sent, queued, accepted;
     private static AreaPublishReceipt last;
     private static String pauseReason;
-    private static String pendingExport;
+    private static String pendingExport,pendingPass;
+    public static boolean issueWhenSaved(String area){
+        if(base==null||!AtlasAuthoring.confirmed()||pendingPass!=null)return false;
+        pendingPass=area;
+        submit(AtlasContent.get().exportAuthoredBytes());
+        flushPass();
+        return true;
+    }
+    private static void flushPass(){
+        if(operation!=null||pendingPass==null)return;
+        if(AtlasAuthoring.confirmed())AtlasNetwork.sendGiveLicense(pendingPass);
+        pendingPass=null;
+    }
     private PublishClient() {}
 
     @net.minecraftforge.eventbus.api.SubscribeEvent
@@ -28,7 +40,7 @@ public final class PublishClient {
         operation = null;
         queued = sent = accepted = null;
         last = null;
-        pauseReason = pendingExport = null;
+        pauseReason = pendingExport = pendingPass = null;
         AreaTerrainMessage.resetRevisions();
     }
     public static void install(String json, String revision) {
@@ -110,9 +122,10 @@ public final class PublishClient {
                 byte[] pending = queued;
                 queued = null;
                 if (pending != null) submit(pending);
+                flushPass();
                 flushExport();
             } else {
-                base = pendingExport = null;
+                base = pendingExport = pendingPass = null;
                 pauseReason = label(receipt) + " · 同步暂停，请重进世界";
                 try {
                     var path = AtlasContent.get().saveConflict(completed, queued != null ? queued : sent);

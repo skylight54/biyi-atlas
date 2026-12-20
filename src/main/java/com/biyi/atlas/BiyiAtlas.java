@@ -11,11 +11,7 @@ import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import org.slf4j.Logger;
 
-/**
- * 避役图志 (Biyi Atlas) —— 面向整合包地图作者的自定义羊皮纸地图模组。
- *
- * <p>玩法：探索自动绘制 + 手持地图物品右键打开全屏地图；样式与标记由作者配置。</p>
- */
+/** 避役图志 · M 键打开地图或创造模式作者工作台。 */
 @Mod(BiyiAtlas.MODID)
 public class BiyiAtlas {
 

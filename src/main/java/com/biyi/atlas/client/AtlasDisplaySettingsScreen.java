@@ -30,6 +30,8 @@ public final class AtlasDisplaySettingsScreen extends Screen {
         button(controlsX() + 136, y + 88, 40, "+", () -> AtlasSettings.adjustZoom(.25));
         control(y + 110, "右上避让其他小地图 " + on(AtlasSettings.avoid()), AtlasSettings::toggleAvoid);
         button(controlsX(), y + 132, 86, "恢复默认", AtlasSettings::restoreHud);
+        button(controlsX()+185,y+110,106,"检查 GitHub 更新",AtlasUpdates::request);
+        button(controlsX()+185,y+132,106,"查看发行页",AtlasUpdates::releases);
         button(controlsX() + 90, y + 132, 86, "完成", this::onClose);
     }
     private int controlsX() { return width / 2 - 148; }
@@ -50,7 +52,7 @@ public final class AtlasDisplaySettingsScreen extends Screen {
         graphics.drawCenteredString(font, String.format(java.util.Locale.ROOT, "%.2f×", AtlasSettings.zoom()),
                 controlsX() + 88, height / 2 + 22, 0xffeee7d4);
         int left = controlsX() + 185, top = height / 2 - 35;
-        float scale = Math.min(106f / width, 76f / height);
+        float scale = Math.min(106f / width, 57f / height);
         var box = AtlasHud.placement(width, height);
         var pose = graphics.pose();
         graphics.drawString(font, "位置预览", left, top - 13, 0xffeee7d4, false);
@@ -63,7 +65,11 @@ public final class AtlasDisplaySettingsScreen extends Screen {
             graphics.fill(box.left(), box.top(), box.left()+box.size(), box.top()+box.size(), 0xffd6ba80);
         }
         pose.popPose();
+        String status=AtlasUpdates.status();
+        graphics.drawString(font,font.plainSubstrByWidth(status,109),left,height/2+26,AtlasMapChrome.JADE,false);
         super.render(graphics, x, y, tick);
+        if(x>=left&&x<=left+110&&y>=height/2+24&&y<height/2+59)
+            graphics.renderTooltip(font,Component.literal("当前 v"+AtlasUpdates.installed()+" · "+status),x,y);
     }
 
     @Override public void removed() { AtlasSettings.save(); }

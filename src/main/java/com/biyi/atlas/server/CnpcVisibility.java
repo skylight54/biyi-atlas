@@ -70,6 +70,7 @@ final class CnpcVisibility extends SavedData {
         rule.putBoolean("inverted",(int)API.mode.invoke(display)==1);
         rule.putBoolean("hidden",entity.isInvisible()||!entity.isAlive());
         rule.put("conditions",(CompoundTag)API.save.invoke(API.availability.get(display),new CompoundTag()));
+        CnpcDialogs.capture(entity,rule);
         var id=entity.getUUID();
         if(!rule.equals(rules.put(id,rule))){decoded.remove(id);setDirty();}
     }
@@ -85,6 +86,10 @@ final class CnpcVisibility extends SavedData {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             data.rules.remove(id);data.decoded.remove(id);data.setDirty();warn(error);
         }
+    }
+    static CnpcDialogs.Actor actor(ServerLevel level,UUID id,Object entity){
+        if(API==null)return null;
+        return CnpcDialogs.actor(entity,entity==null?of(level).rules.get(id):null);
     }
     static boolean visible(ServerLevel level,ServerPlayer player,UUID id,LivingEntity target){
         if(target!=null&&(!target.isAlive()||target.isInvisible()||target instanceof Player))return false;

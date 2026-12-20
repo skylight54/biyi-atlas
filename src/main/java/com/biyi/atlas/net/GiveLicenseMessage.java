@@ -41,11 +41,13 @@ public class GiveLicenseMessage {
             if (message.regionId == null || message.regionId.isEmpty()) {
                 return;
             }
-            ItemStack stack = RegionLicenseItem.forRegion(ModItems.REGION_LICENSE.get(), message.regionId);
+            ItemStack stack = RegionLicenseItem.issue(player,ModItems.REGION_LICENSE.get(), message.regionId);
+            if(stack.isEmpty())return;
+            var issuedName=stack.getHoverName();
             if (!player.getInventory().add(stack)) {
                 player.drop(stack, false);
             }
-            player.displayClientMessage(Component.literal("[避役图志] 已生成许可证：" + message.regionId), false);
+            player.displayClientMessage(Component.literal("[避役图志] 已生成许可证：").append(issuedName), false);
         });
         context.setPacketHandled(true);
     }

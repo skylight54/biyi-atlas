@@ -2277,7 +2277,7 @@ public class AtlasScreen extends Screen {
 
     /** 打开"编辑信息"界面：改名字、改描述。 */
     private void openEditForSelection() {
-        // 只有作者地图魔杖打开的地图才能编辑（玩家侧完全隐藏）
+        // 只有作者工作台可以编辑（玩家侧完全隐藏）
         if (!authorMode) {
             return;
         }
@@ -2307,8 +2307,7 @@ public class AtlasScreen extends Screen {
             minecraft.setScreen(new AtlasEditScreen(this, "编辑区域",
                     List.of("边界 " + target.outline().size() + " 顶点"),
                     List.of(new AtlasEditScreen.TextInput("名称", target.name()),
-                            new AtlasEditScreen.TextInput("标注文字", target.labelText()),
-                            new AtlasEditScreen.TextInput("许可证 id", target.unlockId())),
+                            new AtlasEditScreen.TextInput("标注文字", target.labelText())),
                     List.of(
                             new AtlasEditScreen.Cycle("父区域",
                                     () -> {
@@ -2335,7 +2334,7 @@ public class AtlasScreen extends Screen {
                     values -> {
                         AtlasRegion current = currentRegion(target.id());
                         applyRegion(withRegion(current, values.get("名称"), values.get("标注文字"),
-                                values.get("许可证 id"), current.image()));
+                                current.unlockId(), current.image()));
                     }));
             return;
         }
@@ -2485,10 +2484,9 @@ public class AtlasScreen extends Screen {
         AtlasStorage.flush();
     }
 
-    /** 生成一张绑定该区域的许可证（由服务端发放）。 */
     private void requestLicense(String regionId) {
-        AtlasNetwork.sendGiveLicense(regionId);
-        message("已请求生成许可证：" + regionId);
+        var target=currentRegion(regionId);
+        if(target!=null&&AtlasAuthoring.confirmed())minecraft.setScreen(new RegionPassScreen(this,target,this::applyRegion));
     }
 
     /** 传送到路标（服务端校验并落点）。 */
@@ -2776,7 +2774,7 @@ public class AtlasScreen extends Screen {
         if (parent != null) {
             message("已创建子区域「" + name + "」（父：" + parent.name() + "）");
         } else {
-            message("已创建大区域「" + name + "」（许可证 id 同名；它是「地图可移动范围」的单位）");
+            message("已创建大区域「" + name + "」（可在属性中配置许可证）");
         }
         cancelDrawing();
     }
@@ -2876,7 +2874,7 @@ public class AtlasScreen extends Screen {
             openEditForSelection();
             return true;
         }
-        // 区域解锁快捷键：U = 解锁/锁定；G = 生成许可证（作用于选中区域，否则作用于当前大区域）
+        // 区域解锁快捷键：U = 解锁/锁定；G = 配置许可证（作用于选中区域，否则作用于当前大区域）
         if (authorMode && (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_U
                 || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_G)) {
             AtlasRegion target = selectedRegion != null ? selectedRegion : viewArea;
@@ -3223,9 +3221,9 @@ public class AtlasScreen extends Screen {
                         AtlasUnlocks.toggle(target.id());
                         rebuildButtons();
                     }));
-                    buttons.add(new AtlasButton(x + 66, y2, 60, 16, "生成许可证", null,
-                            () -> requestLicense(target.id())));
                 }
+                buttons.add(new AtlasButton(x + 66, y2, 60, 16, "许可证", null,
+                        () -> requestLicense(target.id())));
                 buttons.add(new AtlasButton(x + 300, y, 44, 16, "删除", null, () -> {
                     AtlasRegion current = currentRegion(target.id());
                     int childCount = AtlasContent.get().descendantsOf(target.id()).size();
