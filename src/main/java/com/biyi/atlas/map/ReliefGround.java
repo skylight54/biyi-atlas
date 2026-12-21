@@ -18,8 +18,8 @@ public final class ReliefGround {
     public static int style(int sample){return sample>>>16;}
 
     public static int style(BlockState state,MapColor color,int kind){
-        if(state.getFluidState().is(FluidTags.WATER))return WATER;
-        if(state.getFluidState().is(FluidTags.LAVA))return LAVA;
+        if(!state.blocksMotion()&&state.getFluidState().is(FluidTags.WATER))return WATER;
+        if(!state.blocksMotion()&&state.getFluidState().is(FluidTags.LAVA))return LAVA;
         if(state.is(Blocks.MYCELIUM))return MYCELIUM;
         if(state.is(Blocks.GRAVEL))return GRAVEL;
         if(state.is(Blocks.OBSIDIAN))return OBSIDIAN;

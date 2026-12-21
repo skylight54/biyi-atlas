@@ -26,8 +26,8 @@ final class InkReliefRaster {
     static final double DEPTH = .5;
     static final double ELEVATION = .68;
     static final int PAD = 2;
-    private static final int[] COLORS = {0x9ab26d,0x487e98,0x72915b,0xf1efdf,0xd7c7a6,0xa27965,0xa4a49a};
-    private static final int[] GROUND_COLORS = {0x9ab26d,0x72915b,0x487e98,0xf4f7f3,0xd7c7a6,0xa4a49b,0xa1927b,0xaabfc2,0xb5623b,
+    private static final int[] COLORS = {0x9ab26d,0x487e98,0x72915b,0xf1efdf,0xd7c7a6,0xf36a18,0xa4a49a};
+    private static final int[] GROUND_COLORS = {0x9ab26d,0x72915b,0x487e98,0xf4f7f3,0xd7c7a6,0xa4a49b,0xa1927b,0xaabfc2,0xf36a18,
             0x867a87,0x938b83,0x322f44,0x29272a,0xb49b63,0x805633};
     private static final int EMPTY = Integer.MIN_VALUE;
     private InkReliefRaster() {}
@@ -94,9 +94,9 @@ final class InkReliefRaster {
             firstX=0;
             endX=width;
             texelX=new int[width];
-            leaves=new InkBlockPalette.Material[3];
+            leaves=new InkBlockPalette.Material[4];
             ground=new InkBlockPalette.Material[GROUND_COLORS.length];
-            if(!palette.isEmpty())for(int i=0;i<3;i++)leaves[i]=palette.get(InkBlockPalette.leaves(i));
+            if(!palette.isEmpty())for(int i=0;i<leaves.length;i++)leaves[i]=palette.get(InkBlockPalette.leaves(i));
             log=palette.isEmpty()?null:palette.get(net.minecraft.world.level.block.Blocks.OAK_LOG.defaultBlockState());
             if(!palette.isEmpty())for(int i=0;i<ground.length;i++)
                 ground[i]=InkBlockPalette.terrain(palette,i,GROUND_COLORS[i]);
@@ -287,7 +287,7 @@ final class InkReliefRaster {
                 int altitude=TerrainSurvey.height(sample);
                 if(altitude<minY||altitude>=maxY)continue;
                 if(terrain.buildingAt(wx,wz))
-                    sample=(TerrainSurvey.BUILDING<<16)|(sample&0xffff);
+                    sample=(TerrainSurvey.BUILDING<<16)|(sample&0xff00ffff);
                 int index=z*cols+x;
                 cells[index]=sample;
                 if(scenes!=null)scenes[index]=terrain.sceneAt(gx,gz);
@@ -464,7 +464,7 @@ final class InkReliefRaster {
                 else if(sample!=EMPTY&&TerrainSurvey.kind(sample)==TerrainSurvey.BUILDING){
                     // Old snapshots only know the roof altitude. Paint a roof without inventing a supporting slope.
                     int wx=originX+x*step,wz=originZ+z*step;
-                    target.light=ReliefScene.groundLight(target.column(index,0));
+                    target.light=faceLight(ReliefScene.groundLight(target.column(index,0)),sample,SOLID);
                     face(surface,target,wx,wx+step,wz,wz+step,TerrainSurvey.height(sample),
                             TerrainSurvey.height(sample),color(COLORS[TerrainSurvey.BUILDING],1),null,false);
                 }
@@ -656,6 +656,25 @@ final class InkReliefRaster {
         return sample!=EMPTY&&detail==null&&TerrainSurvey.kind(sample)!=TerrainSurvey.BUILDING;
     }
 
+    // Winning faces carry the material and local climate through the same depth test as their ink.
+    static final int SOLID=0, WATER=1, LAVA=2, LEAVES=3;
+    static int faceLight(int light,int sample,int material){
+        int climate=TerrainSurvey.precipitation(sample);
+        if(climate==TerrainSurvey.UNSURVEYED&&TerrainSurvey.kind(sample)==TerrainSurvey.SNOW)climate=TerrainSurvey.SNOWFALL;
+        return (material==LAVA?light|15:light)|((material|(climate<<2))<<24);
+    }
+    static int lightChannels(int light){
+        // Red stores four bits of sky and four bits of surface data. G/B/A are lamp and horizons.
+        return (light&0xf0)|((light>>>24)&15)|((light&15)*17<<8)|((light&0xffff00)<<8);
+    }
+    private static boolean bank(Surface s,int x,int z,int style,int height){
+        int dx=x-s.originX,dz=z-s.originZ;
+        if(dx<0||dz<0||dx>=s.columns*4||dz>=s.rows*4)return false;
+        int[] fine=s.fineGround[(dz>>2)*s.columns+(dx>>2)];
+        if(fine==null)return false;
+        int v=fine[(dz&3)*4+(dx&3)];
+        return v!=ReliefGround.NONE&&ReliefGround.style(v)!=style&&ReliefGround.height(v)>=height-1;
+    }
     private static void paintFineGround(Surface surface,Target target,int index,int col,int row,int minY,int maxY){
         int[] samples=surface.fineGround[index];
         var detail=surface.details[index];
@@ -682,10 +701,22 @@ final class InkReliefRaster {
             double grain=(Math.floorMod(x*73856093^z*19349663,37)-18)*.001;
             int rgb=GROUND_COLORS[style];
             boolean snow=style==ReliefGround.SNOW;
-            target.light=ReliefScene.groundLight(scene);
+            int terrain=surface.cells[index];
+            int type=style==ReliefGround.WATER?WATER:style==ReliefGround.LAVA?LAVA:SOLID;
+            target.light=faceLight(ReliefScene.groundLight(scene),terrain,type);
             double light=1+grain+Math.min(snow?.028:.11,drop*.024);
             var material=target.ground[style];
-            if(style==ReliefGround.WATER)rgb=waterColor(ReliefScene.depth(scene));
+            if(fluid){
+                boolean shore=bank(surface,x-1,z,style,altitude)||bank(surface,x+1,z,style,altitude)
+                        ||bank(surface,x,z-1,style,altitude)||bank(surface,x,z+1,style,altitude);
+                if(type==WATER){
+                    rgb=waterColor(ReliefScene.depth(scene));
+                    if(shore)light+=.07;
+                }else{
+                    rgb=shore?0xb64113:ReliefScene.depth(scene)>2?0xff891c:0xf36a18;
+                    light+=grain*3;
+                }
+            }
             blockTop(surface,target,x,z,top,color(rgb,light),material==null?null:material.top());
             if(drop>0){
                 int substrate=ReliefScene.depth(scene);
@@ -700,18 +731,19 @@ final class InkReliefRaster {
             if(hasRuns||cap<=top||cap>maxY)continue;
             int base=Math.max(top,cap-ReliefScene.depth(scene));
             if(ReliefScene.trunk(scene)){
+                target.light=faceLight(ReliefScene.groundLight(scene),terrain,SOLID);
                 var log=target.log;
                 paintSide(surface,target,x,z,top,base,color(0x5b4631,.81),log==null?null:log.south());
                 if(base==cap){
-                    target.light=ReliefScene.topLight(scene);
+                    target.light=faceLight(ReliefScene.topLight(scene),terrain,SOLID);
                     blockTop(surface,target,x,z,cap,color(0x987045,1),log==null?null:log.top());
                 }
             }
             if(base==cap)continue;
             // No support is invented below the measured leaf cap.
             int leaves=leafColor(scene);
-            var leaf=target.leaves[Math.min(2,ReliefScene.foliage(scene))];
-            target.light=ReliefScene.topLight(scene);
+            var leaf=target.leaves[ReliefScene.foliage(scene)];
+            target.light=faceLight(ReliefScene.topLight(scene),terrain,LEAVES);
             blockTop(surface,target,x,z,cap,color(leaves,1+grain*5),leaf==null?null:leaf.top());
             paintSide(surface,target,x,z,base,cap,color(leaves,.68+grain*3),leaf==null?null:leaf.south());
         }
@@ -721,16 +753,21 @@ final class InkReliefRaster {
         return switch(ReliefScene.foliage(scene)){
             case 1 -> 0x406650;
             case 2 -> 0x8da255;
+            case 3 -> 0xe9aebd;
             default -> 0x648340;
         };
     }
 
+    // The bed shows through shallow water. Below six blocks the tint changes more slowly.
+    private static final int[] WATER_COLORS={
+            0x90c2af,0x73b6ad,0x5ea9ab,0x509da7,0x4593a3,
+            0x3e89a0,0x397f9b,0x357696,0x326e91,0x2e688c,
+            0x2b6287,0x285c82,0x25577d,0x225278,0x204e73
+    };
     // Zero denotes an old snapshot or an unmeasured bed, not a shallow pool.
     static int waterColor(int depth){
         if(depth==0)return GROUND_COLORS[ReliefGround.WATER];
-        int d=Math.min(14,depth-1);
-        int r=99-54*d/14,g=157-67*d/14,b=169-45*d/14;
-        return r<<16|g<<8|b;
+        return WATER_COLORS[Math.min(15,depth)-1];
     }
 
     private static double groundSouth(Surface surface,int index,int column,int x,int z,int top){
@@ -818,7 +855,8 @@ final class InkReliefRaster {
                         *Math.max(0,1-distance/Math.max(.68,slope));
                 int worldX=surface.originX+col*s+(int)(u*s),worldZ=surface.originZ+row*s+(int)(v*s);
                 double grain=(Math.floorMod(worldX*73856093^worldZ*19349663,41)-20)*.0012;
-                target.light=ReliefScene.groundLight(target.column(index,(worldZ&3)*4+(worldX&3)));
+                target.light=faceLight(ReliefScene.groundLight(target.column(index,(worldZ&3)*4+(worldX&3))),
+                        surface.cells[index],water?WATER:kind==TerrainSurvey.LAVA?LAVA:SOLID);
                 plot(surface,target,x,y,row*s+v*s,color(rgb,light*(1-ink)+grain),index+1);
             }
         }
@@ -862,15 +900,17 @@ final class InkReliefRaster {
             if(covered&&edge)continue;
             int scene=target.column(index,column);
             boolean crown=ReliefScene.rise(scene)>0 && (i+1==runs.length||ReliefBlocks.column(runs[i+1])!=column);
-            target.light=crown?ReliefScene.topLight(scene):ReliefScene.groundLight(scene);
-            int materialRgb=ReliefBlocks.rgb(run);
-            int rgb=materialRgb==MapColor.WATER.col&&ReliefScene.rise(scene)==0
-                    ?waterColor(ReliefScene.depth(scene)):inkMaterial(materialRgb,kind);
+            boolean liquid=state!=null&&state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock;
+            int type=liquid&&state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)?LAVA:
+                    liquid&&state.getFluidState().is(net.minecraft.tags.FluidTags.WATER)?WATER:
+                    state!=null&&state.is(net.minecraft.tags.BlockTags.LEAVES)?LEAVES:SOLID;
+            target.light=faceLight(crown?ReliefScene.topLight(scene):ReliefScene.groundLight(scene),surface.cells[index],type);
+            int rgb=type==WATER?waterColor(ReliefScene.rise(scene)==0&&ReliefScene.depth(scene)>0?ReliefScene.depth(scene):top-bottom):
+                    type==LAVA?GROUND_COLORS[ReliefGround.LAVA]:inkMaterial(ReliefBlocks.rgb(run),kind);
             // MapColor.PLANT is also used by ripe crops. Only use generic ink
             // for ground cover, not for every block with the same map colour.
             if(state!=null&&state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK))
                 material=target.ground[kind==TerrainSurvey.FOREST?ReliefGround.FOREST:ReliefGround.GRASS];
-            boolean liquid=state!=null&&state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock;
             var topInk=material==null||liquid?null:material.top();
             var sideInk=material==null||liquid?null:material.south();
             int topColor=color(rgb,1),shade=color(rgb,.79);

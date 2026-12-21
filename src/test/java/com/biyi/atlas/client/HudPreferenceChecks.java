@@ -28,11 +28,15 @@ public final class HudPreferenceChecks {
             Files.writeString(file, "{}");
             AtlasSettings.load(file);
             require(AtlasSettings.avoid() && AtlasSettings.zoom() == 1 && AtlasSettings.corner() == AtlasSettings.Corner.右上);
+            require(!AtlasSettings.weatherSync());
+            require(AtlasSettings.clearDaylight(0f)==1f && AtlasSettings.clearDaylight(.5f)==.2f);
+            require(Math.abs(AtlasSettings.clearDaylight(.25f)-.36f)<.001f);
             Files.writeString(file, "{\"heldZoom\":0.125}");
             AtlasSettings.load(file);
             require(AtlasSettings.zoom() == .5);
-            Files.writeString(file, "{\"hudZoom\":1.5,\"hudAvoid\":false,\"hudNorthUp\":false,\"hudCorner\":\"左下\"}");
+            Files.writeString(file, "{\"hudZoom\":1.5,\"hudAvoid\":false,\"hudNorthUp\":false,\"hudCorner\":\"左下\",\"mapWeatherSync\":true}");
             AtlasSettings.load(file);
+            require(AtlasSettings.weatherSync());
             double scale = AtlasSettings.hudCamera(128, 0, 0).pixelsPerBlock();
             for (double position : new double[]{0, -500, 0}) {
                 var camera = AtlasSettings.hudCamera(128, position, position);
@@ -47,7 +51,9 @@ public final class HudPreferenceChecks {
                 Files.writeString(defaults, "{\"hudZoom\":9}");
                 AtlasSettings.load(defaults);
                 require(AtlasSettings.zoom() == 3);
+                require(!AtlasSettings.weatherSync());
                 AtlasSettings.load(file);
+                require(AtlasSettings.weatherSync());
                 require(!AtlasSettings.avoid() && !AtlasSettings.northUp());
                 require(AtlasSettings.zoom() == 1.5 && AtlasSettings.corner() == AtlasSettings.Corner.左下);
             } finally { Files.deleteIfExists(defaults); }

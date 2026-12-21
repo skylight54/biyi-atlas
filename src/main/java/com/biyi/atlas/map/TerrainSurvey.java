@@ -153,7 +153,7 @@ public final class TerrainSurvey {
     public void mergeFrom(TerrainSurvey incoming){
         for(var e:incoming.samples.long2IntEntrySet()){
             int x=AtlasMapData.keyX(e.getLongKey()),z=AtlasMapData.keyZ(e.getLongKey());
-            put(x,z,height(e.getIntValue()),kind(e.getIntValue()));
+            putSample(x,z,e.getIntValue());
             putScene(x,z,incoming.scenes.get(e.getLongKey()));
             putGround(x,z,incoming.ground.get(e.getLongKey()));
             putRelief(x, z, incoming.relief.get(e.getLongKey()));
@@ -178,9 +178,19 @@ public final class TerrainSurvey {
     }
     public static int height(int sample) { return (short) sample; }
     public static int kind(int sample) { return (sample >>> 16) & 255; }
+    // Store local precipitation at the sampled surface in two unused bits per 4x4 cell.
+    public static final int UNSURVEYED=0, RAIN=1, SNOWFALL=2, DRY=3;
+    public static int precipitation(int sample){return sample>>>24&3;}
+    public void setPrecipitation(int x,int z,int precipitation){
+        long key=AtlasMapData.key(x,z);
+        if(samples.containsKey(key))samples.put(key,(samples.get(key)&0xffffff)|((precipitation&3)<<24));
+    }
     public void put(int x, int z, int height, int kind) {
+        putSample(x,z,(kind << 16) | (height & 65535));
+    }
+    private void putSample(int x,int z,int sample){
         occupiedTiles.add(AtlasMapData.key(Math.floorDiv(x, 32), Math.floorDiv(z, 32)));
-        samples.put(AtlasMapData.key(x, z), (kind << 16) | (height & 65535));
+        samples.put(AtlasMapData.key(x, z), sample);
         // 平滑会访问相邻两格，边界修改也须使邻图块失效。
         for (int tz = Math.floorDiv(z - 2, 32); tz <= Math.floorDiv(z + 2, 32); tz++)
             for (int tx = Math.floorDiv(x - 2, 32); tx <= Math.floorDiv(x + 2, 32); tx++)
@@ -249,6 +259,40 @@ public final class TerrainSurvey {
             }
         }
         return tag;
+    }
+    // Large projections contain millions of runs. Separate the two height bytes
+    // from the column and material bits so neighbouring heights compress together.
+    public static void packRuns(CompoundTag tag){
+        int[] runs=tag.getIntArray("reliefRuns");
+        int n=runs.length;
+        if(n<16384)return;
+        byte[] planes=new byte[Math.multiplyExact(n,4)];
+        for(int i=0;i<n;i++){
+            int r=runs[i];
+            planes[i]=(byte)((r&15)|((r>>>24)&240));
+            planes[i+n]=(byte)(r>>>4);
+            planes[i+2*n]=(byte)(r>>>12);
+            planes[i+3*n]=(byte)(r>>>20);
+        }
+        tag.remove("reliefRuns");
+        tag.putByteArray("reliefPlanes",planes);
+    }
+    private static int[] readRuns(CompoundTag tag){
+        if(!tag.contains("reliefPlanes"))return tag.getIntArray("reliefRuns");
+        byte[] planes=tag.getByteArray("reliefPlanes");
+        if((planes.length&3)!=0)throw new IllegalArgumentException("Invalid relief plane length");
+        int n=planes.length/4;
+        int[] runs=new int[n];
+        for(int i=0;i<n;i++){
+            runs[i]=(planes[i]&15)|((planes[i+n]&255)<<4)|((planes[i+2*n]&255)<<12)
+                    |((planes[i+3*n]&255)<<20)|((planes[i]&240)<<24);
+        }
+        return runs;
+    }
+    public static void unpackRuns(CompoundTag tag){
+        if(!tag.contains("reliefPlanes"))return;
+        tag.putIntArray("reliefRuns",readRuns(tag));
+        tag.remove("reliefPlanes");
     }
     // Keep small tiles and legacy two-byte IDs intact. On large maps, assign
     // the 254 most common states one byte. Zero means no state, 255 escapes a u16.
@@ -328,7 +372,7 @@ public final class TerrainSurvey {
         for(int i=0;i<Math.min(buildingKeys.length,masks.length);i++)structures.put(buildingKeys[i],masks[i]&65535);
         long[] reliefKeys = tag.getLongArray("reliefKeys");
         int[] ends = tag.getIntArray("reliefEnds");
-        int[] runs = tag.getIntArray("reliefRuns");
+        int[] runs = readRuns(tag);
         if (reliefKeys.length != ends.length) return;
         var palette = tag.getList("reliefMaterials", Tag.TAG_COMPOUND);
         byte[] materialIds = loadMaterialIds(tag,runs.length);

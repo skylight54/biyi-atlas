@@ -4,7 +4,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** Shared mini-map preferences with a return path to the caller. */
+/** Shared map preferences with a return path to the caller. */
 public final class AtlasDisplaySettingsScreen extends Screen {
     private final AtlasScreen parent;
     private final Screen returnTo;
@@ -22,6 +22,7 @@ public final class AtlasDisplaySettingsScreen extends Screen {
     @Override
     protected void init() {
         int y = height / 2 - 72;
+        button(controlsX()+185, y, 106, "同步天气 " + on(AtlasSettings.weatherSync()), AtlasSettings::toggleWeatherSync);
         control(y, "小地图 " + on(AtlasSettings.enabled()), AtlasSettings::toggleEnabled);
         control(y + 22, "位置 " + AtlasSettings.corner(), AtlasSettings::cycleCorner);
         control(y + 44, AtlasSettings.northUp() ? "北向朝上" : "随玩家转向", AtlasSettings::toggleNorth);
@@ -68,6 +69,8 @@ public final class AtlasDisplaySettingsScreen extends Screen {
         String status=AtlasUpdates.status();
         graphics.drawString(font,font.plainSubstrByWidth(status,109),left,height/2+26,AtlasMapChrome.JADE,false);
         super.render(graphics, x, y, tick);
+        if (x >= left && x < left+106 && y >= height/2-72 && y < height/2-52)
+            graphics.renderTooltip(font, Component.literal("控制大地图和小地图的雨雪与阴天光照。关闭后仍有昼夜变化。"), x, y);
         if(x>=left&&x<=left+110&&y>=height/2+24&&y<height/2+59)
             graphics.renderTooltip(font,Component.literal("当前 v"+AtlasUpdates.installed()+" · "+status),x,y);
     }

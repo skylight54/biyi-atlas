@@ -1,11 +1,9 @@
 package com.biyi.atlas.map;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -48,6 +46,13 @@ public final class NativeSurfaceTile {
         return read(chunk,x,z,minY,maxY,null);
     }
     public static Column read(ChunkAccess chunk,int x,int z,int minY,int maxY,ToIntFunction<BlockPos> light) {
+        return read(chunk,x,z,minY,maxY,light,true);
+    }
+    // Named maps persist only the projection. The native reference tiles also need IDs and RGBA.
+    public static Column readTerrain(ChunkAccess chunk,int x,int z,ToIntFunction<BlockPos> light){
+        return read(chunk,x,z,chunk.getMinBuildHeight(),chunk.getMaxBuildHeight()-1,light,false);
+    }
+    private static Column read(ChunkAccess chunk,int x,int z,int minY,int maxY,ToIntFunction<BlockPos> light,boolean reference){
         int height=chunk.getHeight(Heightmap.Types.WORLD_SURFACE,x&15,z&15);
         // A live client can receive block states before its height map is populated.
         int y=Math.min(maxY,height<chunk.getMinBuildHeight()?chunk.getMaxBuildHeight()-1:height);
@@ -68,7 +73,7 @@ public final class NativeSurfaceTile {
                 // A world-height based tone has the same value on both sides of chunk edges.
                 var shade = Math.floorMod(Math.floorDiv(y, 4), 2) == 0
                         ? MapColor.Brightness.NORMAL : MapColor.Brightness.HIGH;
-                rgba = color.calculateRGBColor(shade);
+                if(reference)rgba = color.calculateRGBColor(shade);
             }
             if(state.is(BlockTags.LEAVES)){
                 if(topY-y==leafDepth)leafDepth++;
@@ -80,25 +85,24 @@ public final class NativeSurfaceTile {
             }
             if (state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS) && !SurfaceSurvey.isBuilding(state)
                     || !state.getFluidState().isEmpty() && !state.blocksMotion()) continue;
-            Holder<Biome> biome = chunk.getNoiseBiome(x >> 2, y >> 2, z >> 2);
-            boolean water = top.getFluidState().is(FluidTags.WATER);
-            int kind = water ? TerrainSurvey.WATER : top.getFluidState().is(FluidTags.LAVA)
-                    ? TerrainSurvey.LAVA : SurfaceSurvey.kind(state, biome, pos);
+            boolean water = !top.blocksMotion() && top.getFluidState().is(FluidTags.WATER);
+            int kind = water ? TerrainSurvey.WATER : !top.blocksMotion() && top.getFluidState().is(FluidTags.LAVA)
+                    ? TerrainSurvey.LAVA : SurfaceSurvey.kind(state, chunk.getNoiseBiome(x >> 2, y >> 2, z >> 2), pos);
             int style=kind==TerrainSurvey.WATER||kind==TerrainSurvey.LAVA?ReliefGround.fallback(kind):
                     ReliefGround.style(state,state.getMapColor(chunk,pos),kind);
             // Record only uninterrupted logs that actually join the ground to this crown.
             boolean trunk=logs>0&&topY-y==logs+leafDepth&&topY-y<=255&&leafDepth<=15;
             int scene=scene(chunk,pos,light,top,topY,state,y,leafDepth,trunk,water||kind==TerrainSurvey.LAVA);
             if((layered||leafDepth>15||logs>0&&!trunk)&&light!=null)scene=ReliefScene.withLayers(scene);
-            return new Column(topY, id(top), rgba, y, id(state), kind,
-                    top.is(BlockTags.LEAVES), water, SurfaceSurvey.isBuilding(top) || SurfaceSurvey.isBuilding(state),
+            return new Column(topY, reference?id(top):"", rgba, y, reference?id(state):"", kind,
+                    top.is(BlockTags.LEAVES), water, SurfaceSurvey.isBuilding(top) || top!=state&&SurfaceSurvey.isBuilding(state),
                     style,scene);
         }
         if (top == null) return null;
-        int kind=top.getFluidState().is(FluidTags.WATER)?TerrainSurvey.WATER:
-                top.getFluidState().is(FluidTags.LAVA)?TerrainSurvey.LAVA:TerrainSurvey.LAND;
-        return new Column(topY, id(top), rgba, Integer.MIN_VALUE, "", kind,
-                top.is(BlockTags.LEAVES), top.getFluidState().is(FluidTags.WATER), SurfaceSurvey.isBuilding(top),
+        int kind=!top.blocksMotion() && top.getFluidState().is(FluidTags.WATER)?TerrainSurvey.WATER:
+                !top.blocksMotion() && top.getFluidState().is(FluidTags.LAVA)?TerrainSurvey.LAVA:TerrainSurvey.LAND;
+        return new Column(topY, reference?id(top):"", rgba, Integer.MIN_VALUE, "", kind,
+                top.is(BlockTags.LEAVES), !top.blocksMotion() && top.getFluidState().is(FluidTags.WATER), SurfaceSurvey.isBuilding(top),
                 ReliefGround.fallback(kind),scene(chunk,pos,light,top,topY,top,topY,0,false,true));
     }
 
@@ -109,7 +113,8 @@ public final class NativeSurfaceTile {
         int groundLight=fluid||groundY==topY?topLight:lightAbove(chunk,pos,light,ground,groundY);
         int rise=leaves>0||trunk?Math.max(0,topY-groundY):0;
         int kind=top.is(net.minecraft.world.level.block.Blocks.SPRUCE_LEAVES)?1:
-                top.is(net.minecraft.world.level.block.Blocks.BIRCH_LEAVES)?2:0;
+                top.is(net.minecraft.world.level.block.Blocks.BIRCH_LEAVES)?2:
+                top.is(net.minecraft.world.level.block.Blocks.CHERRY_LEAVES)?3:0;
         // With no canopy the same nibble describes the measured fluid column or
         // the material directly under a thin snow layer, never an inferred cliff.
         int depth=rise>0?leaves:0;

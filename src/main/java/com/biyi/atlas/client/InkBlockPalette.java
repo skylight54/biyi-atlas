@@ -43,6 +43,7 @@ final class InkBlockPalette {
         return switch(kind){
             case 1 -> Blocks.SPRUCE_LEAVES.defaultBlockState();
             case 2 -> Blocks.BIRCH_LEAVES.defaultBlockState();
+            case 3 -> Blocks.CHERRY_LEAVES.defaultBlockState();
             default -> Blocks.OAK_LEAVES.defaultBlockState();
         };
     }
@@ -52,13 +53,13 @@ final class InkBlockPalette {
         var blockColors=Minecraft.getInstance().getBlockColors();
         var palette=new IdentityHashMap<BlockState,Material>();
         var materials=new java.util.ArrayList<>(states);
-        for(int i=0;i<3;i++)materials.add(leaves(i));
+        for(int i=0;i<4;i++)materials.add(leaves(i));
         materials.add(Blocks.OAK_LOG.defaultBlockState());
         for(int i=0;i<=ReliefGround.FARMLAND;i++)if(ground(i)!=null)materials.add(ground(i));
         for(var state:materials){
             if(palette.containsKey(state))continue;
             int[] top=new int[64],south=new int[64];
-            boolean foliage=state.is(BlockTags.LEAVES);
+            boolean foliage=state.is(BlockTags.LEAVES)&&!state.is(Blocks.CHERRY_LEAVES);
             int tint=foliage?blockColors.getColor(state,null,null,0):-1;
             for(int q=0;q<64;q++){
                 top[q]=texture.reliefColor(state,Direction.UP,q,tint&0xffffff,-1,8);

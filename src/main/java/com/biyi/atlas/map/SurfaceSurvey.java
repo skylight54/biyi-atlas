@@ -36,8 +36,8 @@ public final class SurfaceSurvey {
     static int kind(net.minecraft.world.level.block.state.BlockState state, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome, BlockPos pos) {
         String id = biome.unwrapKey().map(k -> k.location().getPath()).orElse("");
         int kind = TerrainSurvey.LAND;
-        if (state.getFluidState().is(FluidTags.LAVA)) kind = TerrainSurvey.LAVA;
-        else if (state.getFluidState().is(FluidTags.WATER)) kind = TerrainSurvey.WATER;
+        if (!state.blocksMotion()&&state.getFluidState().is(FluidTags.LAVA)) kind = TerrainSurvey.LAVA;
+        else if (!state.blocksMotion()&&state.getFluidState().is(FluidTags.WATER)) kind = TerrainSurvey.WATER;
         else if (state.is(Blocks.SNOW) || state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW)
                 || biome.value().coldEnoughToSnow(pos) || id.contains("snow") || id.contains("frozen")) kind = TerrainSurvey.SNOW;
         else if (biome.is(BiomeTags.IS_FOREST) || biome.is(BiomeTags.IS_TAIGA) || biome.is(BiomeTags.IS_JUNGLE)) kind = TerrainSurvey.FOREST;
@@ -46,8 +46,8 @@ public final class SurfaceSurvey {
         return kind;
     }
     static boolean isBuilding(net.minecraft.world.level.block.state.BlockState state){
-        if(!state.getFluidState().isEmpty())return false;
-        String id=net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        if(!state.blocksMotion()&&!state.getFluidState().isEmpty())return false;
+        String id=net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
         return state.is(BlockTags.PLANKS)||com.biyi.atlas.map.BuildingMaterials.matches(id);
     }
 }

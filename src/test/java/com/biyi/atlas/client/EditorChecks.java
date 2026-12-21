@@ -362,7 +362,11 @@ public final class EditorChecks {
         var ground=new int[16];
         java.util.Arrays.fill(ground,com.biyi.atlas.map.ReliefGround.pack(62,0));
         for(int i=1;i<=6;i++)ground[i]=com.biyi.atlas.map.ReliefGround.pack(62,i+8);
-        assert InkReliefRaster.waterColor(1)>InkReliefRaster.waterColor(15);
+        for(int depth=2;depth<=15;depth++){
+            int shallow=InkReliefRaster.waterColor(depth-1),deep=InkReliefRaster.waterColor(depth);
+            assert (shallow>>>16)>(deep>>>16)&&(shallow>>8&255)>(deep>>8&255);
+        }
+        assert InkReliefRaster.waterColor(16)==InkReliefRaster.waterColor(15);
         assert InkReliefRaster.waterColor(0)==0x487e98;
         ground[9]=com.biyi.atlas.map.ReliefGround.pack(83,3);
         ground[10]=com.biyi.atlas.map.ReliefGround.pack(58,5);
@@ -374,9 +378,21 @@ public final class EditorChecks {
         scene[9]=com.biyi.atlas.map.ReliefScene.pack(0xff,0xff,0,0,0);
         scene[11]=com.biyi.atlas.map.ReliefScene.UNKNOWN;
         terrain.putScene(-3,1,scene);
+        terrain.setPrecipitation(-3,1,com.biyi.atlas.map.TerrainSurvey.SNOWFALL);
+        var merged=new com.biyi.atlas.map.TerrainSurvey();
+        merged.mergeFrom(terrain);
+        assert com.biyi.atlas.map.TerrainSurvey.precipitation(merged.get(-3,1))==2;
+        for(int sky=0;sky<16;sky++)for(int material=0;material<4;material++){
+            int raw=InkReliefRaster.faceLight((sky<<4)|7,merged.get(-3,1),material);
+            int rgba=InkReliefRaster.lightChannels(raw|0x714200);
+            assert (rgba&255)==(sky<<4|8|material);
+            assert (rgba>>>8&255)==(material==InkReliefRaster.LAVA?255:119);
+            assert (rgba>>>16)==0x7142;
+        }
         terrain.putScene(1,0,new int[16]);
         var restored=new com.biyi.atlas.map.TerrainSurvey();
         restored.load(terrain.save());
+        assert com.biyi.atlas.map.TerrainSurvey.precipitation(restored.get(-3,1))==2;
         assert java.util.Arrays.equals(ground,restored.groundAt(-3,1));
         assert java.util.Arrays.equals(scene,restored.sceneAt(-3,1));
         assert restored.sceneAt(1,0)!=null&&restored.sceneAt(0,0)==null;

@@ -19,7 +19,7 @@ final class EditorServiceScreen extends Screen {
         x=(width-w)/2;
         y=(height-164)/2;
         int half=(w-26)/2;
-        addRenderableWidget(new Control(x+10,y+37,half,19,"小地图显示",()->minecraft.setScreen(new AtlasDisplaySettingsScreen(editor,this))));
+        addRenderableWidget(new Control(x+10,y+37,half,19,"地图显示设置",()->minecraft.setScreen(new AtlasDisplaySettingsScreen(editor,this))));
         addRenderableWidget(new Control(x+16+half,y+37,half,19,"探索显示规则",()->{
             if(editor.canResume()){minecraft.setScreen(editor);editor.showProjectRules();}
         }));

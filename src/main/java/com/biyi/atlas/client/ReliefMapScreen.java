@@ -108,7 +108,7 @@ final class ReliefMapScreen extends Screen {
                 int w=(int)Math.round(surface.width*scale()),h=(int)Math.round(surface.height*scale());
                 com.mojang.blaze3d.systems.RenderSystem.enableBlend();
                 com.mojang.blaze3d.systems.RenderSystem.defaultBlendFunc();
-                float daylight=minecraft.level.dimensionType().hasSkyLight()?minecraft.level.getSkyDarken(dt):1f;
+                float daylight=AtlasSettings.mapDaylight(minecraft.level,dt);
                 g.setColor(.40f+.60f*daylight,.48f+.52f*daylight,.62f+.38f*daylight,1);
                 g.blit(surface.texture,(int)Math.round(left()),(int)Math.round(top()),w,h,0,0,surface.width,surface.height,surface.width,surface.height);
                 g.setColor(1,1,1,1);

@@ -39,10 +39,25 @@ public final class AtlasSettings {
     private static double zoom = 1;
     private static boolean enabled = true, northUp = true, markers = true;
     private static boolean avoid = true;
+    private static boolean weatherSync;
+    static boolean weatherSync() { ensureLoaded(); return weatherSync; }
+    static void toggleWeatherSync() { weatherSync = !weatherSync(); save(); }
+
+    static float mapDaylight(net.minecraft.client.multiplayer.ClientLevel level, float delta) {
+        if (!level.dimensionType().hasSkyLight()) return 1f;
+        return weatherSync() ? level.getSkyDarken(delta) : clearDaylight(level.getTimeOfDay(delta));
+    }
+
+    // Match the vanilla daylight curve without its rain and thunder multipliers.
+    static float clearDaylight(float timeOfDay) {
+        float sun = net.minecraft.util.Mth.cos(timeOfDay * (float)(2 * Math.PI));
+        return .2f + .8f * net.minecraft.util.Mth.clamp(2 * sun + .2f, 0f, 1f);
+    }
     static boolean avoid() { ensureLoaded(); return avoid; }
     static void toggleAvoid() { avoid = !avoid(); save(); }
     static void restoreHud() {
         enabled = northUp = markers = avoid = true;
+        weatherSync = false;
         corner = Corner.右上;
         zoom = 1;
         save();
@@ -130,6 +145,7 @@ public final class AtlasSettings {
 
     static void load(Path file) {
         loaded = true;
+        weatherSync = false;
         if (!Files.isRegularFile(file)) {
             return;
         }
@@ -141,6 +157,7 @@ public final class AtlasSettings {
             enabled = GsonHelper.getAsBoolean(root, "hudEnabled", true);
             northUp = GsonHelper.getAsBoolean(root, "hudNorthUp", true);
             markers = GsonHelper.getAsBoolean(root, "hudMarkers", true);
+            weatherSync = GsonHelper.getAsBoolean(root, "mapWeatherSync", false);
             try { corner = Corner.valueOf(GsonHelper.getAsString(root, "hudCorner", "右上")); }
             catch (IllegalArgumentException ignored) { corner = Corner.右上; }
             fogEnabled = GsonHelper.getAsBoolean(root, "fogEnabled", fogEnabled);
@@ -173,6 +190,7 @@ public final class AtlasSettings {
             root.addProperty("hudEnabled", enabled);
             root.addProperty("hudNorthUp", northUp);
             root.addProperty("hudMarkers", markers);
+            root.addProperty("mapWeatherSync", weatherSync);
             root.addProperty("hudCorner", corner.name());
             root.addProperty("fogEnabled", fogEnabled);
             root.addProperty("lockRoads", lockRoads);

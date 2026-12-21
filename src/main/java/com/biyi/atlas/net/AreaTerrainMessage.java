@@ -17,6 +17,9 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
     // Negotiated only on server-to-client terrain downloads. Legacy peers and uploads keep their bounds.
     private static final int DETAIL_PARTS=512,DETAIL_RAW=24*1024*1024;
     private static final Set<UUID> DETAIL_CLIENTS=new HashSet<>();
+    // Modes 0/4 have no multipart transfer. Use that field to advertise planar run support.
+    private static final int PLANAR_REQUEST=1;
+    private static final Set<UUID> PLANAR_CLIENTS=new HashSet<>();
     private record Assembly(int total,long created,Map<Integer,byte[]> parts){}
     // 集成服务端的客户端/服务端线程共享类静态字段，传输池必须支持并发。
     private static final Map<String,Assembly> ASSEMBLIES=new java.util.concurrent.ConcurrentHashMap<>();
@@ -50,7 +53,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         }
         send(9, "project", tag, player);
     }
-    public static void request(String area){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(0,area,0,0,1,new byte[]{1}));}
+    public static void request(String area){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(0,area,PLANAR_REQUEST,0,1,new byte[]{1}));}
     public static boolean publishing(String area){return PENDING.containsKey(area);}
     public static void publish(String area,CompoundTag tag){
         if (PublishClient.paused()) throw new IllegalStateException(PublishClient.status(null));
@@ -70,7 +73,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
     }
     public static void prepare(String area){prepare(area,false);}
     public static void prepare(String area,boolean full){
-        AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(4,area,0,0,1,new byte[]{(byte)(full?2:1)}));
+        AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(4,area,PLANAR_REQUEST,0,1,new byte[]{(byte)(full?2:1)}));
     }
     public static void cancelPrepare(){AtlasNetwork.CHANNEL.sendToServer(new AreaTerrainMessage(5,"",0,0,1,new byte[0]));}
     public static void progress(ServerPlayer player,String area,String text){
@@ -81,17 +84,33 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
     }
     public static AreaTerrainMessage decode(FriendlyByteBuf b){return new AreaTerrainMessage(b.readUnsignedByte(),b.readUtf(256),b.readInt(),b.readVarInt(),b.readVarInt(),b.readByteArray(CHUNK));}
     private static final class TerrainGzip extends java.util.zip.GZIPOutputStream {
-        TerrainGzip(OutputStream out) throws IOException { super(out); }
-        long rawSize() { return def.getBytesRead(); }
+        TerrainGzip(OutputStream out,int level) throws IOException {
+            super(out,65536);
+            def.setLevel(level);
+        }
+        long rawSize(){return def.getBytesRead();}
+    }
+    record Encoded(byte[] bytes,long raw){
+        boolean fits(boolean detailed){
+            return raw<=(detailed?DETAIL_RAW:MAX_RAW)&&bytes.length<=(detailed?DETAIL_PARTS:MAX_PARTS)*CHUNK;
+        }
+    }
+    // Coalesce the many individual ints in terrain NBT before calling the native deflater.
+    static Encoded compress(CompoundTag tag,int level) throws IOException {
+        var bytes=new ByteArrayOutputStream();
+        try(var gzip=new TerrainGzip(bytes,level)){
+            var data=new DataOutputStream(new BufferedOutputStream(gzip,65536));
+            NbtIo.write(tag,data);
+            data.flush();
+            gzip.finish();
+            return new Encoded(bytes.toByteArray(),gzip.rawSize());
+        }
     }
     private static byte[] encodeTag(CompoundTag tag,boolean detailed) throws IOException {
-        var out = new ByteArrayOutputStream();
-        try (var gzip = new TerrainGzip(out)) {
-            NbtIo.write(tag, new DataOutputStream(gzip));
-            gzip.finish();
-            if (gzip.rawSize() > (detailed?DETAIL_RAW:MAX_RAW) || out.size() > (detailed?DETAIL_PARTS:MAX_PARTS) * CHUNK) return null;
-        }
-        return out.toByteArray();
+        var encoded=compress(tag,3);
+        if(encoded.raw>(detailed?DETAIL_RAW:MAX_RAW))return null;
+        if(!encoded.fits(detailed))encoded=compress(tag,6);
+        return encoded.fits(detailed)?encoded.bytes:null;
     }
     private static CompoundTag without(CompoundTag tag,Set<String> omitted){
         var copy=new CompoundTag();
@@ -100,9 +119,22 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         }
         return copy;
     }
+    private static void sendBytes(int mode,String area,byte[] bytes,ServerPlayer player){
+        int count=(bytes.length+CHUNK-1)/CHUNK;
+        int id=java.util.concurrent.ThreadLocalRandom.current().nextInt();
+        for(int i=0;i<count;i++){
+            var m=new AreaTerrainMessage(mode,area,id,i,count,Arrays.copyOfRange(bytes,i*CHUNK,Math.min(bytes.length,(i+1)*CHUNK)));
+            if(player==null)AtlasNetwork.CHANNEL.sendToServer(m);
+            else AtlasNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(()->player),m);
+        }
+    }
     private static void send(int mode,String area,CompoundTag tag,ServerPlayer player){
         try{
             boolean detailed=mode==2&&player!=null&&DETAIL_CLIENTS.contains(player.getUUID());
+            if(mode==2&&player!=null){
+                if(PLANAR_CLIENTS.contains(player.getUUID()))TerrainSurvey.packRuns(tag);
+                else TerrainSurvey.unpackRuns(tag);
+            }
             byte[] bytes=encodeTag(tag,detailed);
             if(bytes==null&&mode==2&&tag.contains("sceneRelief")){
                 tag=without(tag,Set.of("sceneRelief"));
@@ -117,19 +149,13 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
                 tag=without(tag,Set.of("reliefMaterials","reliefMaterialIds","reliefPackedIds"));
                 bytes=encodeTag(tag,detailed);
             }
-            if(bytes==null&&mode==2&&tag.contains("reliefRuns")){
+            if(bytes==null&&mode==2&&(tag.contains("reliefRuns")||tag.contains("reliefPlanes"))){
                 // Keep the stored geometry intact if a large overview exceeds the network budget.
-                bytes=encodeTag(without(tag,Set.of("reliefKeys","reliefEnds","reliefRuns")),detailed);
+                bytes=encodeTag(without(tag,Set.of("reliefKeys","reliefEnds","reliefRuns","reliefPlanes")),detailed);
                 com.mojang.logging.LogUtils.getLogger().debug("Using coarse terrain for oversized relief {}",area);
             }
             if(bytes==null)throw new IOException("区域底图过大，请拆分区域");
-            int count=(bytes.length+CHUNK-1)/CHUNK;
-            int id=java.util.concurrent.ThreadLocalRandom.current().nextInt();
-            for(int i=0;i<count;i++){
-                var m=new AreaTerrainMessage(mode,area,id,i,count,Arrays.copyOfRange(bytes,i*CHUNK,Math.min(bytes.length,(i+1)*CHUNK)));
-                if(player==null)AtlasNetwork.CHANNEL.sendToServer(m);
-                else AtlasNetwork.CHANNEL.send(PacketDistributor.PLAYER.with(()->player),m);
-            }
+            sendBytes(mode,area,bytes,player);
         }catch(Exception e){
             if(player!=null&&mode==2){
                 com.mojang.logging.LogUtils.getLogger().warn("区域底图传输失败 area={}",area,e);
@@ -146,6 +172,8 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             if(server){
                 if(player==null||m.mode==2||m.mode==6||m.mode==8)return; // Retired modes stay reserved.
                 if(m.mode==0||m.mode==4){
+                    if(m.transfer==PLANAR_REQUEST)PLANAR_CLIENTS.add(player.getUUID());
+                    else PLANAR_CLIENTS.remove(player.getUUID());
                     if(m.payload.length==1&&(m.payload[0]==1||m.mode==4&&m.payload[0]==2))DETAIL_CLIENTS.add(player.getUUID());
                     else DETAIL_CLIENTS.remove(player.getUUID());
                 }
@@ -302,9 +330,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             next.putString("shape", shape);
             next.putString("sampleDimension",region.dimension());
             next.putBoolean("complete", (useDraft && prepared.getBoolean("complete")) || (sameShape && stored.getBoolean("complete")));
-            // Do not acknowledge an upgrade that cannot be delivered with its original detail.
-            if(upload.getBoolean("draftOnly") && encodeTag(next,true)==null)
-                throw new IOException("精细地图超过传输上限，请拆分大区域后重新采集");
             commitAndNotify(player,area,operation,path,next,history);
             if(useDraft)try{Files.deleteIfExists(draft(path));}
             catch(IOException ex){com.mojang.logging.LogUtils.getLogger().warn("清理已发布草稿失败",ex);}
@@ -336,7 +361,10 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         history.putString(operation.toString(),version);
         next.put("operations",history);
         next.putString("revision",version);
-        writeTag(path,next);
+        TerrainSurvey.packRuns(next);
+        var packed=compress(next,6);
+        if(!packed.fits(true))throw new IOException("精细地图超过传输上限，请拆分大区域后重新采集");
+        AtomicIo.writeAtomic(path,packed.bytes);
         reply(player,area,operation,AreaPublishReceipt.Outcome.PUBLISHED,version,"");
         for(var online:player.server.getPlayerList().getPlayers())
             if(area.equals(ACTIVE.get(online.getUUID()))) download(online,area);
@@ -374,19 +402,52 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         return revision(Files.exists(path) ? NbtIo.readCompressed(path.toFile()) : null);
     }
 
-    /** Persist the author's cumulative projection before releasing its source tiles. */
-    public static void storePrepared(ServerPlayer player, String id, TerrainSurvey data,
-                                     String baseRevision, boolean complete) throws IOException {
-        var area = AtlasRegionRegistry.entry(id);
-        if (area == null || (!player.isCreative() && !player.hasPermissions(2)))
-            throw new IOException("区域或编辑权限已改变");
-        var tag = persistDraft(file(player,id), PresentationSpec.shape(area.dimension(),area.layer(),area.outline()),
-                data, baseRevision, complete);
-        if (id.equals(ACTIVE.get(player.getUUID()))) send(2,id,tag,player);
+    // Encode off-thread. The server thread still owns revision validation, the atomic swap and delivery.
+    private record Stamp(Object key,long size,java.nio.file.attribute.FileTime modified){}
+    private static Stamp stamp(Path file)throws IOException{
+        try{
+            var attrs=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class);
+            return new Stamp(attrs.fileKey(),attrs.size(),attrs.lastModifiedTime());
+        }catch(NoSuchFileException absent){return null;}
+    }
+    public record Prepared(Path path,Stamp source,CompoundTag tag,Encoded encoded){}
+    public static java.util.concurrent.CompletableFuture<Prepared> prepareDraft(ServerPlayer p,String id,
+            TerrainSurvey snapshot,String revision,boolean complete){
+        Path path=file(p,id);
+        var region=AtlasRegionRegistry.entry(id);
+        String shape=PresentationSpec.shape(region.dimension(),region.layer(),region.outline());
+        return java.util.concurrent.CompletableFuture.supplyAsync(()->{
+            try{
+                var source=stamp(path);
+                var tag=draftTag(path,shape,snapshot,revision,complete);
+                TerrainSurvey.packRuns(tag);
+                var packed=compress(tag,3);
+                if(!packed.fits(true))packed=compress(tag,6);
+                return new Prepared(path,source,tag,packed);
+            }catch(IOException e){throw new UncheckedIOException(e);}
+        });
+    }
+    public static void acceptPrepared(ServerPlayer p,String id,Prepared prepared)throws IOException{
+        Path path=file(p,id);
+        if(!path.equals(prepared.path)||!Objects.equals(stamp(path),prepared.source))
+            throw new ConcurrentModificationException("发布版本已改变");
+        AtomicIo.writeAtomic(draft(path),prepared.encoded.bytes);
+        if(!id.equals(ACTIVE.get(p.getUUID())))return;
+        // No repeated multi-megabyte client updates while collecting. Progress is a small status packet.
+        if(!prepared.tag.getBoolean("complete"))return;
+        if(PLANAR_CLIENTS.contains(p.getUUID())&&prepared.encoded.fits(DETAIL_CLIENTS.contains(p.getUUID())))
+            sendBytes(2,id,prepared.encoded.bytes,p);
+        else send(2,id,prepared.tag,p);
     }
 
     static CompoundTag persistDraft(Path published, String shape, TerrainSurvey data,
                                     String baseRevision, boolean complete) throws IOException {
+        var tag=draftTag(published,shape,data,baseRevision,complete);
+        writeTag(draft(published),tag);
+        return tag;
+    }
+    private static CompoundTag draftTag(Path published,String shape,TerrainSurvey data,
+                                        String baseRevision,boolean complete)throws IOException{
         var previous = Files.exists(published) ? NbtIo.readCompressed(published.toFile()) : null;
         if (!revision(previous).equals(baseRevision))
             throw new java.util.ConcurrentModificationException("发布版本已改变，请重新采样");
@@ -399,7 +460,6 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
         tag.putString("draftId", UUID.randomUUID().toString());
         describePublished(tag,previous);
         tag.putString("revision", baseRevision);
-        writeTag(draft(published), tag);
         return tag;
     }
 
@@ -468,7 +528,7 @@ public record AreaTerrainMessage(int mode,String area,int transfer,int index,int
             return new TerrainView(delivery, hidden);
     }
     static void cancelUploads(UUID id){ASSEMBLIES.keySet().removeIf(k->k.startsWith(id+"/"));}
-    public static void forget(UUID id){DETAIL_CLIENTS.remove(id);ACTIVE.remove(id);cancelUploads(id);}
+    public static void forget(UUID id){PLANAR_CLIENTS.remove(id);DETAIL_CLIENTS.remove(id);ACTIVE.remove(id);cancelUploads(id);}
     public static void clearTerrain(){ASSEMBLIES.keySet().removeIf(k->k.startsWith("client/2/"));}
     public static void clearClient(){ASSEMBLIES.keySet().removeIf(k->k.startsWith("client/"));}
 }

@@ -70,9 +70,10 @@ public final class InkReliefShader {
         BufferUploader.drawWithShader(buffer.end());
     }
 
-    static void draw(GuiGraphics g,ResourceLocation surface,ResourceLocation light,int width,int height,float darkness,
+    static void draw(GuiGraphics g,ResourceLocation surface,ResourceLocation light,InkReliefRaster.Surface map,double baseY,float darkness,
                      int selected,int growing,float progress,InkFrontiers.Box bounds,com.biyi.atlas.map.InkStyle style){
         var current=shader;
+        int width=map.width(),height=map.height();
         var level=Minecraft.getInstance().level;
         if(current==null||level==null){
             g.blit(surface,0,0,width,height,0,0,width,height,width,height);
@@ -92,6 +93,15 @@ public final class InkReliefShader {
             float east=-(float)Math.sin(angle);
             float slope=altitude/Math.max(.001f,altitude+Math.abs(east));
             current.safeGetUniform("Sun").set(east,slope,darkness);
+            float delta=Minecraft.getInstance().getFrameTime();
+            boolean weather=level.dimensionType().hasSkyLight()&&AtlasSettings.weatherSync();
+            float phase=(level.getGameTime()%1200+delta)*(float)(Math.PI/600);
+            current.safeGetUniform("Weather").set(weather?level.getRainLevel(delta):0f,weather?level.getThunderLevel(delta):0f,phase);
+            double scale=1/map.density();
+            // The projection origin is common across overview, zoom windows and HUD.
+            current.safeGetUniform("MapSpace").set((float)(map.imageWest()-InkReliefRaster.PAD*scale),
+                    (float)(map.imageNorth()*InkReliefRaster.DEPTH-map.textureY(map.imageNorth(),baseY)*scale),
+                    (float)scale,(float)map.density());
             current.safeGetUniform("Grade").set(style.brightness()/50f,style.contrast()/100f,
                     style.saturation()/100f,style.warmth()/100f);
             current.safeGetUniform("Strength").set(style.equals(com.biyi.atlas.map.InkStyle.ORIGINAL)?0f:style.strength()/100f);

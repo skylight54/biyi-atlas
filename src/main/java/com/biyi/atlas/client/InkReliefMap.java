@@ -314,7 +314,7 @@ final class InkReliefMap {
                 if(lighting!=null){
                     int light=bitmap.lights()[i];
                     if(job.dynamicLight){
-                        int channels=((light>>4&15)*17)|((light&15)*17<<8)|((light&0xffff00)<<8);
+                        int channels=InkReliefRaster.lightChannels(light);
                         lighting.setPixelRGBA(x,y,channels);
                     }else{
                         lighting.setPixelRGBA(x,y,InkReliefRaster.nightPixel(pixel,light&255));
@@ -437,7 +437,7 @@ final class InkReliefMap {
                 if(dynamicLight){
                     int target=zones.code(growing);
                     if(growing!=null&&target<0)target=InkFrontiers.ALL;
-                    InkReliefShader.draw(g,texture,lighting,surface.width(),surface.height(),darkness,
+                    InkReliefShader.draw(g,texture,lighting,surface,baseY,darkness,
                             zones.code(selected),target,progress,bounds==null?zones.bounds(target,surface):bounds,style);
                 }else{
                     if(darkness<1)blit(g,texture);
@@ -504,7 +504,7 @@ final class InkReliefMap {
         }
         float darkness(net.minecraft.client.multiplayer.ClientLevel level,float delta){
             if(visibleLayer().lighting==null||!level.dimensionType().hasSkyLight())return 0;
-            return net.minecraft.util.Mth.clamp((1-level.getSkyDarken(delta))/.8f,0,1);
+            return net.minecraft.util.Mth.clamp((1-AtlasSettings.mapDaylight(level,delta))/.8f,0,1);
         }
         MapViewport focus(AtlasRegion region){
             if(!region.isChild())return fit();

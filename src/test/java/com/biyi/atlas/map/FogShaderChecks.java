@@ -73,8 +73,59 @@ public final class FogShaderChecks {
             require(Arrays.equals(narrow,wide),"Cloud color must stay continuous when crossing cached mask bounds, including negative world coordinates");
             require(GL11.glGetError()==GL11.GL_NO_ERROR,"GPU check generated an OpenGL error");
             System.out.println("FogShaderChecks PASS: GLSL, RGBA paper alpha, repeated cached blending, protected exterior and continuous cloud sampling");
+            checkRelief(root,identity);
             GL20.glDeleteProgram(program);GL20.glDeleteShader(vs);GL20.glDeleteShader(fs);GL15.glDeleteBuffers(vbo);GL30.glDeleteVertexArrays(vao);
         }finally{GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();}
+    }
+    private static void checkRelief(Path root,float[] identity)throws Exception{
+        int vs=compile(GL20.GL_VERTEX_SHADER,Files.readString(root.resolve("ink_relief.vsh")));
+        int fs=compile(GL20.GL_FRAGMENT_SHADER,Files.readString(root.resolve("ink_relief.fsh")));
+        int program=GL20.glCreateProgram();
+        GL20.glAttachShader(program,vs);GL20.glAttachShader(program,fs);
+        GL20.glBindAttribLocation(program,0,"Position");GL20.glBindAttribLocation(program,1,"UV0");
+        GL20.glLinkProgram(program);
+        require(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)!=0,GL20.glGetProgramInfoLog(program));
+        GL20.glUseProgram(program);
+        GL20.glUniformMatrix4fv(uniform(program,"ModelViewMat"),false,identity);
+        GL20.glUniformMatrix4fv(uniform(program,"ProjMat"),false,identity);
+        GL20.glUniform1i(uniform(program,"Sampler0"),0);GL20.glUniform1i(uniform(program,"Sampler1"),1);
+        GL20.glUniform4f(uniform(program,"Region"),-1,-1,1,1);
+        GL20.glUniform4f(uniform(program,"MapSpace"),-8,-8,.25f,4);
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER,new float[]{-1,-1,0,0,0, 1,-1,0,1,0, 1,1,0,1,1,
+                -1,-1,0,0,0, 1,1,0,1,1, -1,1,0,0,1},GL15.GL_STATIC_DRAW);
+        byte[] base=new byte[SIZE*SIZE*4],light=new byte[base.length];
+        // Rain, dry, snow, water, lava, foliage and unexplored terrain share one light texture.
+        int[] flags={4,12,8,5,6,7,0,0};
+        for(int i=0;i<SIZE*SIZE;i++){
+            int group=i%SIZE/8;
+            base[4*i]=(byte)(group==4?234:82);
+            base[4*i+1]=105;base[4*i+2]=46;base[4*i+3]=(byte)(group==7?0:255);
+            light[4*i]=(byte)(240|flags[group]);
+            if(group==4)light[4*i+1]=(byte)255;
+        }
+        texture(0,base,SIZE,SIZE);texture(1,light,SIZE,SIZE);
+        int weather=uniform(program,"Weather"),sun=uniform(program,"Sun");
+        GL20.glUniform3f(sun,0,1,0);
+        GL20.glUniform3f(weather,0,0,0);byte[] clear=frame();
+        GL20.glUniform3f(weather,0,0,1);byte[] later=frame();
+        GL20.glUniform3f(weather,1,0,0);byte[] rain=frame();
+        GL20.glUniform3f(weather,1,0,1);byte[] wet=frame();
+        GL20.glUniform3f(weather,1,1,0);byte[] storm=frame();
+        GL20.glUniform3f(sun,0,0,1);byte[] night=frame();
+        require(!Arrays.equals(storm,rain)&&!Arrays.equals(rain,clear),"Overcast and storm lighting");
+        int[] changes=new int[8],motion=new int[8];
+        for(int i=0;i<base.length;i+=4){
+            int group=i/4%SIZE/8;
+            if(!Arrays.equals(clear,i,i+3,later,i,i+3))motion[group]++;
+            if(rain[i]!=wet[i])changes[group]++;
+            if(group==4)require((night[i]&255)>190,"Lava lost its emission");
+            if(group==7)require((storm[i]&255)==0&&(storm[i+2]&255)==255,"Rain leaked into the void");
+        }
+        require(motion[0]+motion[1]+motion[2]+motion[5]==0&&motion[3]==0&&changes[3]==0&&motion[4]>0,"Calm water and emissive lava "+Arrays.toString(motion));
+        require(changes[0]>0&&changes[1]==0&&changes[2]>0&&changes[5]>0,"Local precipitation "+Arrays.toString(changes));
+        require(GL11.glGetError()==GL11.GL_NO_ERROR,"Relief GL error");
+        GL20.glDeleteProgram(program);GL20.glDeleteShader(vs);GL20.glDeleteShader(fs);
+        System.out.println("Relief shader PASS: rain, dry biomes, snow, storm, liquid motion, night lava and void");
     }
     private static int compile(int type,String text){int s=GL20.glCreateShader(type);GL20.glShaderSource(s,text);GL20.glCompileShader(s);require(GL20.glGetShaderi(s,GL20.GL_COMPILE_STATUS)!=0,GL20.glGetShaderInfoLog(s));return s;}
     private static int uniform(int p,String name){int u=GL20.glGetUniformLocation(p,name);require(u>=0,"Missing shader uniform: "+name);return u;}

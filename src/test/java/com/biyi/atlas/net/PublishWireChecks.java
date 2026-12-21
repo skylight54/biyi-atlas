@@ -35,6 +35,18 @@ public final class PublishWireChecks {
                     throw new AssertionError("region label roundtrip");
             }finally{wire.release();}
         }
+        // Every bit of the original runs must survive both storage and delivery, including signed Y.
+        int[] runs=new java.util.Random(31).ints(65537).toArray();
+        var packed=new net.minecraft.nbt.CompoundTag();
+        packed.putIntArray("reliefRuns",runs);
+        TerrainSurvey.packRuns(packed);
+        if(!packed.contains("reliefPlanes")||packed.contains("reliefRuns"))throw new AssertionError("planar runs");
+        for(int level:new int[]{3,6}){
+            var bytes=AreaTerrainMessage.compress(packed,level);
+            var restored=net.minecraft.nbt.NbtIo.readCompressed(new java.io.ByteArrayInputStream(bytes.bytes()));
+            TerrainSurvey.unpackRuns(restored);
+            if(!Arrays.equals(runs,restored.getIntArray("reliefRuns")))throw new AssertionError("lossy terrain");
+        }
         var samples = new TerrainSurvey();
         samples.put(-1,0,64,1);
         samples.put(4,4,66,1);

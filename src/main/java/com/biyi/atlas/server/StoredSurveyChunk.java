@@ -28,6 +28,10 @@ public final class StoredSurveyChunk {
         }
     }
 
+    static ToIntFunction<BlockPos> snapshotLight(ChunkAccess chunk){
+        if(!(chunk instanceof LitChunk stored))throw new IllegalArgumentException("Expected a stored chunk");
+        return stored.light;
+    }
     public static ToIntFunction<BlockPos> light(ChunkAccess chunk,net.minecraft.world.level.Level level){
         return chunk instanceof LitChunk stored?stored.light:SurveyLight.live(level);
     }

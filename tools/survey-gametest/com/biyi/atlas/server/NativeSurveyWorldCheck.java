@@ -34,6 +34,25 @@ public final class NativeSurveyWorldCheck {
         helper.assertTrue(roofs==28,"roof coverage");
         int edge=(x>>4)*16;
         int row=(z>>4)*16;
+        // Exercise the same named-map path as the author, with real world height maps and fluids.
+        var surveyChunk=level.getChunk(edge>>4,row>>4);
+        for(int depth=1;depth<=16;depth++){
+            int wx=edge+depth-1,wz=row+12;
+            level.setBlock(new BlockPos(wx,y-depth,wz),Blocks.STONE.defaultBlockState(),2);
+            for(int h=0;h<depth;h++)level.setBlock(new BlockPos(wx,y-h,wz),Blocks.WATER.defaultBlockState(),2);
+            var sample=NativeSurfaceTile.readTerrain(surveyChunk,wx,wz,pos->240);
+            helper.assertTrue(sample!=null&&sample.water()&&sample.topY()==y&&sample.groundY()==y-depth
+                    &&com.biyi.atlas.map.ReliefScene.depth(sample.scene())==Math.min(15,depth),"water depth "+depth);
+        }
+        level.setBlock(new BlockPos(edge,y,row+14),Blocks.LAVA.defaultBlockState(),2);
+        level.setBlock(new BlockPos(edge,y-1,row+14),Blocks.BASALT.defaultBlockState(),2);
+        var lava=NativeSurfaceTile.readTerrain(surveyChunk,edge,row+14,pos->240);
+        helper.assertTrue(lava.kind()==TerrainSurvey.LAVA&&lava.groundStyle()==com.biyi.atlas.map.ReliefGround.LAVA,"molten lake");
+        level.setBlock(new BlockPos(edge+2,y,row+14),Blocks.STONE_STAIRS.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.StairBlock.WATERLOGGED,true),2);
+        var stairs=NativeSurfaceTile.readTerrain(surveyChunk,edge+2,row+14,pos->240);
+        helper.assertTrue(!stairs.water()&&stairs.building(),"waterlogged stair classified as a lake");
+        System.out.println("SURVEY_FLUID_QA measured depths 1..16, lava and waterlogged stairs passed");
         // Two adjacent columns distinguish canopy and water from the ground below.
         for(int dx=0;dx<2;dx++)level.setBlockAndUpdate(new BlockPos(edge+dx,y-1,row),Blocks.STONE.defaultBlockState());
         level.setBlockAndUpdate(new BlockPos(edge,y,row),Blocks.WATER.defaultBlockState());
