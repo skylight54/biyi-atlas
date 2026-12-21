@@ -16,6 +16,9 @@ public final class ReleasedRegionModel {
     public static final int LIMIT=12*1024*1024, PART=32768;
     private static final int DECOMPRESSED_LIMIT=32*1024*1024, MAX_CELLS=1500000;
     private ReleasedRegionModel(){}
+    public static String fileName(String dimension,String region,String slot){
+        return fileName(dimension,slot.isEmpty()?region:region+"#"+java.util.UUID.fromString(slot));
+    }
     public static String fileName(String dimension,String region){
         return UUID.nameUUIDFromBytes((dimension+"/"+region).getBytes(StandardCharsets.UTF_8))+".nbt";
     }

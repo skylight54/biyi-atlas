@@ -165,7 +165,7 @@ public class AuthoringUploadMessage {
             LOGGER.warn("工程提交失败", error);
             return;
         }
-        LOGGER.info("[BiyiAtlas] 作者 {} 上传内容：{} 字节（压缩后 {}）",
+        LOGGER.debug("[BiyiAtlas] 作者 {} 上传内容：{} 字节（压缩后 {}）",
                 player.getName().getString(), raw.length, assembled.size());
 
         // 重读注册表并把几何/可见性广播给所有玩家（新内容对所有人在线生效）

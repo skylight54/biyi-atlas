@@ -115,7 +115,7 @@ public final class PlayerPinChecks {
             try {
                 var geometry=new com.biyi.atlas.net.RegionGeometryMessage.Payload("bay","Test Bay","","","",true,true,true,
                         0,0,0,1,1,false,java.util.List.of(new double[]{0,0},new double[]{4,0},new double[]{0,4}),"",
-                        "minecraft:overworld",0,"Test Bay");
+                        "minecraft:overworld",0,"Test Bay","","");
                 AtlasServerContent.applyRegions(java.util.List.of(geometry));
                 var marker=gate.toJson();
                 marker.addProperty("kind","place");

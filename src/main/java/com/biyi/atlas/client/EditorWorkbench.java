@@ -5,7 +5,6 @@ import java.util.List;
 
 /** Shared geometry for workbench painting and input, in scaled GUI pixels. */
 final class EditorWorkbench {
-    enum Surface { REFERENCE, BASE }
     enum Action {
         SETTINGS("设置"), PREVIEW("玩家预览"), CLOSE("关闭"),
         TREE("区域 ▾"), TOOLS("工具 ▾"), MARKERS("路标"), STYLE("风格"), DRAW("绘制 ▾"), PUBLISH("发布"), MCP("MCP 详情"),
@@ -15,12 +14,11 @@ final class EditorWorkbench {
     }
     record Control(Action action, int x, int y, int width) {}
     ReferencePalette.Mode mode = ReferencePalette.Mode.DAY;
-    Surface surface = Surface.REFERENCE;
 
     String sourceStatus(int layer,boolean currentWorld) {
         if(layer!=0)return "楼层 "+layer+" · 标注画布";
-        if(!currentWorld&&surface==Surface.REFERENCE)return "切换至所在维度查看实景";
-        return surface==Surface.REFERENCE?"实景参考 · "+mode.label:"工作画布 · 俯视";
+        if(!currentWorld)return "切换至所在维度查看实景";
+        return "实景参考 · "+mode.label;
     }
 
     static AtlasUiLayout.Frame frame(int width, int height) {

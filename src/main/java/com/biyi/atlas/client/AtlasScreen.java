@@ -1,5 +1,7 @@
 package com.biyi.atlas.client;
 
+import com.biyi.atlas.map.RegionPartition;
+
 import com.biyi.atlas.BiyiAtlas;
 import com.biyi.atlas.map.AtlasContent;
 import com.biyi.atlas.map.AtlasMapData;
@@ -10,7 +12,6 @@ import com.biyi.atlas.map.AtlasRegion;
 import com.biyi.atlas.map.AtlasWaypoint;
 import com.biyi.atlas.map.MapAudience;
 import com.biyi.atlas.map.MapViewport;
-import com.biyi.atlas.map.TerrainCategory;
 import com.biyi.atlas.map.WaypointType;
 import com.biyi.atlas.net.AtlasNetwork;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -19,14 +20,10 @@ import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.biome.Biome;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
@@ -268,7 +265,7 @@ public class AtlasScreen extends Screen {
     }
     private void closeBenchMenu(){benchMenu=null;benchPopup=null;}
     private void referenceMode(ReferencePalette.Mode mode){
-        bench.mode=mode;bench.surface=EditorWorkbench.Surface.REFERENCE;
+        bench.mode=mode;
         closeBenchMenu();rebuildButtons();
     }
     private AtlasRegion publishArea(){
@@ -317,15 +314,13 @@ public class AtlasScreen extends Screen {
                 }
             }
             case TOOLS -> {
-                benchPopup=new AtlasUiLayout.Rect(x,y,w,145);
+                benchPopup=new AtlasUiLayout.Rect(x,y,w,125);
                 int i=0;
                 for(var mode:ReferencePalette.Mode.values()){
-                    benchControl(left,top+i++*20,inner,mode.label+"  ·  "+switch(mode){case DAY->"Day";case NIGHT->"Night";case TOPO->"Topo";},bench.surface==EditorWorkbench.Surface.REFERENCE&&bench.mode==mode,()->referenceMode(mode));
+                    benchControl(left,top+i++*20,inner,mode.label+"  ·  "+switch(mode){case DAY->"Day";case NIGHT->"Night";case TOPO->"Topo";},bench.mode==mode,()->referenceMode(mode));
                 }
-                benchControl(left,top+60,inner,"返回工作画布",bench.surface==EditorWorkbench.Surface.BASE,
-                        ()->setBenchSurface(EditorWorkbench.Surface.BASE));
-                benchControl(left,top+80,inner,"视图与楼层",false,()->{closeBenchMenu();openDrawer(UiSection.VIEW);});
-                benchControl(left,top+100,inner,"MCP 连接详情",false,()->{benchMenu=EditorWorkbench.Action.MCP;arrangeUi();});
+                benchControl(left,top+60,inner,"视图与楼层",false,()->{closeBenchMenu();openDrawer(UiSection.VIEW);});
+                benchControl(left,top+80,inner,"MCP 连接详情",false,()->{benchMenu=EditorWorkbench.Action.MCP;arrangeUi();});
             }
             case DRAW -> {
                 List<Tool> targets=List.of(Tool.REGION,Tool.AUTHOR_WAYPOINT,Tool.PLACE);
@@ -361,7 +356,11 @@ public class AtlasScreen extends Screen {
                     });
                     benchControl(left+half+4,top+57,half,"传送点",false,()->{editLayer=viewLayer;tool=Tool.TELEPORT;closeBenchMenu();rebuildButtons();});
                 }
-                benchControl(left,y+benchPopup.height()-22,inner,"返回选择",drawTarget==Tool.SELECT,()->{
+                if(drawTarget==Tool.REGION)
+                    benchControl(left,y+benchPopup.height()-22,half,sharedEdges?"共边吸附 · 开":"共边吸附 · 关",sharedEdges,()->{
+                        sharedEdges=!sharedEdges;message("吸附顶点与边 · 按住 Alt 临时关闭");arrangeUi();
+                    });
+                benchControl(drawTarget==Tool.REGION?left+half+4:left,y+benchPopup.height()-22,drawTarget==Tool.REGION?half:inner,"返回选择",drawTarget==Tool.SELECT,()->{
                     if(!pendingRegion.isEmpty()){message("请先完成或取消当前绘制");return;}
                     tool=Tool.SELECT;closeBenchMenu();rebuildButtons();
                 });
@@ -374,7 +373,7 @@ public class AtlasScreen extends Screen {
                 switch(publishStep){
                     case PAUSE -> publishControl(left,y+94,inner,"暂停采集",()->AtlasMapSession.collecting(id),
                             com.biyi.atlas.net.AreaTerrainMessage::cancelPrepare);
-                    case COLLECT -> publishControl(left,y+94,inner,"采集 2.5D 地形",()->publishStep(target)==PublishStep.COLLECT,
+                    case COLLECT -> publishControl(left,y+94,inner,"增量采集 / 继续",()->publishStep(target)==PublishStep.COLLECT,
                             ()->message(AtlasMapSession.prepare(id)));
                     case PUBLISH -> publishControl(left,y+94,inner,"发布 2.5D 地图",()->AtlasMapSession.canPublish(id),
                             ()->message(AtlasMapSession.publish(id)));
@@ -382,7 +381,15 @@ public class AtlasScreen extends Screen {
                             ()->message(AtlasMapSession.publishStyle(id)));
                     default -> {}
                 }
-                benchControl(left,y+116,inner,"返回编辑",false,()->{closeBenchMenu();arrangeUi();});
+                boolean rescan=publishStep==PublishStep.COLLECT||publishStep==PublishStep.PUBLISH||publishStep==PublishStep.STYLE;
+                if(rescan)benchControl(left,y+116,half,"全量重采",false,()->{
+                    minecraft.setScreen(new net.minecraft.client.gui.screens.ConfirmScreen(ok->{
+                        minecraft.setScreen(this);
+                        if(ok&&publishArea()!=null&&publishArea().id().equals(id)&&AtlasAuthoring.confirmed())
+                            message(AtlasMapSession.prepare(id,true));
+                    },Component.literal("重新采集整个大区域？"),Component.literal("将覆盖采集草稿，适用于原范围内建筑有改动时。发布前玩家地图保持不变。")));
+                });
+                benchControl(rescan?left+half+4:left,y+116,rescan?half:inner,"返回编辑",false,()->{closeBenchMenu();arrangeUi();});
             }
             case MCP -> {
                 benchPopup=new AtlasUiLayout.Rect(x,y,w,138);
@@ -390,9 +397,6 @@ public class AtlasScreen extends Screen {
             }
             default -> {}
         }
-    }
-    private void setBenchSurface(EditorWorkbench.Surface surface){
-        bench.surface=surface;closeBenchMenu();rebuildButtons();
     }
     private String sectionName(UiSection section){return switch(section){
         case TOOLS->"地标图标";case REGIONS->"区域";case WAYPOINT->"路标";
@@ -491,7 +495,7 @@ public class AtlasScreen extends Screen {
         int y=Math.max(40,height-92);
         if(title>.01){
             int alpha=(int)(255*title),ink=(alpha<<24)|0x344B49,gold=(alpha<<24)|0xAB8A53;
-            g.drawCenteredString(font,"山 河 已 明",width/2,y,ink);
+            g.drawCenteredString(font,font.plainSubstrByWidth(revealRegion.pass().hint("山 河 已 明"),width-32),width/2,y,ink);
             blitRect(g,width/2-60,y+16,width/2+60,y+17,gold);
             String name=font.plainSubstrByWidth(revealRegion.name(),Math.max(60,width-90));
             g.drawCenteredString(font,name,width/2,y+25,ink);
@@ -624,19 +628,11 @@ public class AtlasScreen extends Screen {
         PoseStack pose = graphics.pose();
         pose.pushPose();
         pose.translate(0.0F, 0.0F, 1.0F);
-        if (DEBUG_SWATCHES) {
-            // 与地块完全同一层、同一路径的红色方块：它若出现而地块不出现，问题就在数据/坐标
-            blitRect(graphics, 60, 60, 92, 92, 0xFFA8322D);
-            renderDebugSwatches(graphics, 180);
-        }
         // 同一"层"内的绘制顺序（从下往上）：
         //   实景参考与地形 → 区域 → 地标与路标 → 玩家
         renderMapContent(graphics);
         pose.popPose();
 
-        if (DEBUG_SWATCHES) {
-            renderDebugSwatches(graphics, 330);
-        }
 
         // The player marker is elevated above the map, so panels need a higher overlay plane.
         PoseStack overlayPose = graphics.pose();
@@ -671,13 +667,7 @@ public class AtlasScreen extends Screen {
         mapLabels.clear();
         if(!authorMode)viewArea=AtlasMapSession.active();
         if(revealRegion!=null&&viewArea==null)viewArea=revealRegion;
-        AtlasMapSession.rendering(authorMode,viewArea);
-        if ((!authorMode || bench.surface == EditorWorkbench.Surface.BASE) && viewLayer == 0 && dimension.equals(Level.OVERWORLD.location())) {
-            AtlasTerrainTiles.render(graphics, authorMode?AtlasStorage.get(dimension).terrain():AtlasMapSession.terrain(),
-                    this.width, this.height, centerX, centerZ, pixelsPerBlock,
-                    (x, z) -> (authorMode||AtlasMapSession.inside(x,z))&&elementVisible(AtlasVisibility.Kind.MARKER, null, x, z));
-        }
-        if (authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0) renderSurfaceReference(graphics);
+        if (authorMode && viewLayer == 0) renderSurfaceReference(graphics);
         preparePlayerPlaces(mapLabels);
         renderRegions(graphics);
         renderBrushPreview(graphics);
@@ -762,73 +752,6 @@ public class AtlasScreen extends Screen {
         AtlasUiTheme.rect(graphics, left, top, right - left, 1, 0x50636F6C);
         AtlasUiTheme.rect(graphics, left, bottom - 1, right - left, 1, 0x50636F6C);
     }
-    private void renderChunks(GuiGraphics graphics) {
-        AtlasMapData data = AtlasStorage.get(dimension);
-        exploredChunks = data.size();
-        drawnChunks = 0;
-        if (data.isEmpty() && AtlasStyle.INSTANCE.revealed().isEmpty()) {
-            return;
-        }
-        double halfWidthBlocks = this.width / 2.0D / pixelsPerBlock;
-        double halfHeightBlocks = this.height / 2.0D / pixelsPerBlock;
-        int minChunkX = Mth.floor(centerX - halfWidthBlocks) >> 4;
-        int maxChunkX = Mth.floor(centerX + halfWidthBlocks) >> 4;
-        int minChunkZ = Mth.floor(centerZ - halfHeightBlocks) >> 4;
-        int maxChunkZ = Mth.floor(centerZ + halfHeightBlocks) >> 4;
-
-        int size = Math.max(1, (int) Math.ceil(16.0D * pixelsPerBlock));
-        for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-            for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
-                int category;
-                int packed = 0;
-                if (data.has(chunkX, chunkZ)) {
-                    packed = data.get(chunkX, chunkZ);
-                    category = categoryFor(data, AtlasMapData.colorId(packed), AtlasMapData.height(packed));
-                } else {
-                    // 玩家没探索过，但作者把这算作"已知区域"
-                    if (AtlasStyle.INSTANCE.revealedColorAt(dimension, (chunkX << 4) + 8, (chunkZ << 4) + 8) == -1) {
-                        continue;
-                    }
-                    category = TerrainCategory.OTHER;
-                }
-                // 按整块取整，避免非整数缩放下相邻瓦片出现 1px 缝隙
-                int x1 = (int) Math.round(screenX(chunkX << 4));
-                int y1 = (int) Math.round(screenY(chunkZ << 4));
-                int x2 = (int) Math.round(screenX((chunkX + 1) << 4));
-                int y2 = (int) Math.round(screenY((chunkZ + 1) << 4));
-                int x = x1;
-                int y = y1;
-                int[] rect = clipToMap(x1, y1, Math.max(x1 + 1, x2), Math.max(y1 + 1, y2));
-                if (rect == null) {
-                    continue;
-                }
-                // 手绘地形瓦片：按地形类别选图集的一行，按区块坐标选变体，再按高度做明暗
-                int height = packed == 0 ? 64 : AtlasMapData.height(packed);
-                float shade = heightShade(height);
-                int variant = TerrainTiles.variantAt(chunkX, chunkZ);
-                graphics.setColor(shade, shade, shade, 1.0F);
-                graphics.blit(TerrainTiles.ATLAS, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1],
-                        (float) (variant * TerrainTiles.TILE_PX), (float) (category * TerrainTiles.TILE_PX),
-                        TerrainTiles.TILE_PX, TerrainTiles.TILE_PX,
-                        TerrainTiles.ATLAS_W, TerrainTiles.ATLAS_H);
-                if (!loggedFirstTile) {
-                    loggedFirstTile = true;
-                    LOGGER.info("[BiyiAtlas] first terrain tile chunk=({},{}) screen=({},{}) size={} category={} height={}",
-                            chunkX, chunkZ, x, y, size, category, height);
-                }
-                // 相邻地形不同 → 在交界侧叠一层墨线（手绘地图的边界感）
-                if (drawnChunks < MAX_QUADS - 5) {
-                    drawTerrainEdges(graphics, data, chunkX, chunkZ, category, rect);
-                }
-                if (++drawnChunks >= MAX_QUADS) {
-                    graphics.setColor(1.0F, 1.0F, 1.0F, 1.0F);
-                    return;
-                }
-            }
-        }
-        graphics.setColor(1.0F, 1.0F, 1.0F, 1.0F);
-    }
-
     private void renderMarkers(GuiGraphics graphics) {
         for (AtlasMarker marker : AtlasStyle.INSTANCE.markers()) {
             if (!marker.dimension().equals(dimension)) {
@@ -872,10 +795,6 @@ public class AtlasScreen extends Screen {
         });
     }
 
-    /** 临时诊断开关：四种画法各画一块，用来确认裁剪区内哪种画法真的出画面。
-     *  2026-10-09 实测（工作端 100+ 模组 + Embeddium/Oculus）：enableScissor 区间内的绘制
-     *  （含 blit）全部丢失，区间外全部正常 → 已改为手动裁剪，不再使用 enableScissor。 */
-    private static final boolean DEBUG_SWATCHES = false;
     /** 极简界面：隐藏旧的左侧快捷键提示条（功能都在右侧/底部面板里）。 */
     private static final boolean MINIMAL_UI = true;
     private boolean loggedFirstWaypoint;
@@ -896,23 +815,6 @@ public class AtlasScreen extends Screen {
         return clipToMap(x1, y1, x2, y2, this.width, this.height);
     }
 
-    /** 四种画法各画一块，位置固定，方便一眼对比。 */
-    private void renderDebugSwatches(GuiGraphics graphics, int y) {
-        // A: 纯白贴图，不染色（应为白色）
-        graphics.blit(PIXEL, 40, y, 32, 32, 0.0F, 0.0F, SOLID, SOLID, SOLID, SOLID);
-        // B: 纯白贴图 + 红色染色
-        graphics.setColor(1.0F, 0.0F, 0.0F, 1.0F);
-        graphics.blit(PIXEL, 84, y, 32, 32, 0.0F, 0.0F, SOLID, SOLID, SOLID, SOLID);
-        graphics.setColor(1.0F, 1.0F, 1.0F, 1.0F);
-        // C: fill 绿色
-        graphics.fill(128, y, 160, y + 32, 0xFF00FF00);
-        // D: arrow 贴图原样
-        graphics.blit(ARROW, 172, y, 32, 32, 0.0F, 0.0F, 32, 32, 32, 32);
-        // E: pin 贴图原样（路标用的就是它）
-        graphics.blit(iconTexture("pin"), 216, y, 32, 32, 0.0F, 0.0F, 32, 32, 32, 32);
-    }
-
-    /** 裁剪区里 fill/fillGradient 不显色，所有色块都用 1x1 白贴图染色来画。 */
     private void blitRect(GuiGraphics graphics, int x1, int y1, int x2, int y2, int argb) {
         int[] rect = clipToMap(x1, y1, x2, y2);
         if (rect == null) {
@@ -985,6 +887,10 @@ public class AtlasScreen extends Screen {
     }
 
     private void beginBrush(double worldX, double worldZ) {
+        if(brushForCurrentTool()==Brush.RECT){
+            var snap=boundaryPoint(worldX,worldZ,"");
+            worldX=snap[0];worldZ=snap[1];
+        }
         brushDragging = true;
         brushStartX = worldX;
         brushStartZ = worldZ;
@@ -995,6 +901,11 @@ public class AtlasScreen extends Screen {
     }
 
     private void updateBrush(double worldX, double worldZ) {
+        if(brushForCurrentTool()==Brush.RECT){
+            var snap=boundaryPoint(worldX,worldZ,"");
+            worldX=snap[0];worldZ=snap[1];
+        }
+
         brushCurrentX = worldX;
         brushCurrentZ = worldZ;
         if (brushForCurrentTool() == Brush.FREEHAND && !brushTrail.isEmpty()) {
@@ -1107,7 +1018,7 @@ public class AtlasScreen extends Screen {
         if (vertexDragOutline == null || vertexDragIndex < 0 || vertexDragIndex >= vertexDragOutline.size()) {
             return;
         }
-        vertexDragOutline.set(vertexDragIndex, new double[]{worldX, worldZ});
+        vertexDragOutline.set(vertexDragIndex,boundaryPoint(worldX,worldZ,vertexEditRegion.id()));
     }
 
     /** 提交拖动：与同层区域重叠则还原（绝不悄悄破坏"同层不重叠"不变量）。 */
@@ -1119,14 +1030,7 @@ public class AtlasScreen extends Screen {
         }
         AtlasRegion updated = vertexEditRegion.withOutline(vertexDragOutline,
                 vertexEditRegion.labelX(), vertexEditRegion.labelZ());
-        AtlasRegion conflict = AtlasContent.get().overlapsSibling(updated);
-        if (conflict != null) {
-            message("移动后会与「" + conflict.name() + "」重叠，已还原");
-        } else {
-            applyRegion(updated);
-            vertexEditRegion = updated;
-            message("顶点已更新（共 " + vertexDragOutline.size() + " 个顶点）");
-        }
+        commitBoundary(updated);
         vertexDragOutline = null;
         vertexDragIndex = -1;
     }
@@ -1157,53 +1061,6 @@ public class AtlasScreen extends Screen {
             }
             blitRect(graphics, x - 2, y - 2, x + 3, y + 3, 0xCC7C8C5A);
         }
-    }
-
-    private record BiomeInfo(int base, float temperature) {
-    }
-
-    private final Map<String, BiomeInfo> biomeInfoCache = new HashMap<>();
-
-    /** biome 调色板条目 → 手绘地形类别（带缓存，避免每块瓦片都查注册表）。 */
-    private BiomeInfo biomeInfo(String biomeId) {
-        BiomeInfo cached = biomeInfoCache.get(biomeId);
-        if (cached != null) {
-            return cached;
-        }
-        BiomeInfo info = new BiomeInfo(TerrainCategory.OTHER, 0.8F);
-        if (minecraft != null && minecraft.level != null) {
-            ResourceLocation id = ResourceLocation.tryParse(biomeId);
-            if (id != null) {
-                var registry = minecraft.level.registryAccess().registryOrThrow(Registries.BIOME);
-                Biome biome = registry.get(id);
-                if (biome != null) {
-                    Holder<Biome> holder = registry.getHolderOrThrow(ResourceKey.create(Registries.BIOME, id));
-                    info = new BiomeInfo(TerrainCategory.classifyBiome(holder, biome),
-                            biome.getBaseTemperature());
-                }
-            }
-        }
-        biomeInfoCache.put(biomeId, info);
-        return info;
-    }
-
-    /** 区块存的值 → 手绘地形类别；有调色板＝新数据（biome 下标），没有＝旧存档（旧编码）。 */
-    private int categoryFor(AtlasMapData data, int stored, int height) {
-        if (data.biomePalette().isEmpty()) {
-            return TerrainCategory.decode(stored);
-        }
-        String biomeId = data.biomeAt(stored);
-        if (biomeId.isEmpty()) {
-            return TerrainCategory.OTHER;
-        }
-        if (height >= 110) {
-            return TerrainCategory.MOUNTAIN;
-        }
-        BiomeInfo info = biomeInfo(biomeId);
-        if (info.temperature() <= 0.15F && info.base() != TerrainCategory.WATER) {
-            return TerrainCategory.SNOW;
-        }
-        return info.base();
     }
 
     /** 屏幕 x → 世界 x（像素中心）。 */
@@ -1267,44 +1124,6 @@ public class AtlasScreen extends Screen {
             try { surfaceReference.draw(graphics, viewport(), bench.mode); }
             finally { graphics.disableScissor(); }
         }
-    }
-
-    /** 简化版 autotile：只处理"这一侧邻块地形不同"，画一条手绘墨线。 */
-    private void drawTerrainEdges(GuiGraphics graphics, AtlasMapData data, int chunkX, int chunkZ,
-                                  int category, int[] rect) {
-        if (neighborCategory(data, chunkX, chunkZ - 1) != category) {
-            drawEdgeSprite(graphics, rect, 0);
-        }
-        if (neighborCategory(data, chunkX + 1, chunkZ) != category) {
-            drawEdgeSprite(graphics, rect, 1);
-        }
-        if (neighborCategory(data, chunkX, chunkZ + 1) != category) {
-            drawEdgeSprite(graphics, rect, 2);
-        }
-        if (neighborCategory(data, chunkX - 1, chunkZ) != category) {
-            drawEdgeSprite(graphics, rect, 3);
-        }
-    }
-
-    private void drawEdgeSprite(GuiGraphics graphics, int[] rect, int index) {
-        graphics.setColor(1.0F, 1.0F, 1.0F, 0.7F);
-        graphics.blit(TerrainTiles.EDGES, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1],
-                (float) (index * TerrainTiles.TILE_PX), 0.0F, TerrainTiles.TILE_PX, TerrainTiles.TILE_PX,
-                TerrainTiles.EDGES_W, TerrainTiles.EDGES_H);
-    }
-
-    private int neighborCategory(AtlasMapData data, int chunkX, int chunkZ) {
-        if (!data.has(chunkX, chunkZ)) {
-            return -2;
-        }
-        int packed = data.get(chunkX, chunkZ);
-        return categoryFor(data, AtlasMapData.colorId(packed), AtlasMapData.height(packed));
-    }
-
-    /** 地表高度 → 明暗系数（手绘地图的起伏感）。 */
-    private static float heightShade(int height) {
-        double factor = 1.0D + (height - 64) * 0.0045D;
-        return (float) Math.max(0.84D, Math.min(1.14D, factor));
     }
 
     /** 章节区域：淡填充 + 墨线边界；未解锁时按作者设置画虚线暗边并标注"未解锁"。 */
@@ -1613,7 +1432,7 @@ public class AtlasScreen extends Screen {
     }
 
     private void drawMapLabel(GuiGraphics g,String text,int x,int y,int color){
-        boolean reference = authorMode && bench.surface == EditorWorkbench.Surface.REFERENCE && viewLayer == 0;
+        boolean reference = authorMode && viewLayer == 0;
         if (reference && (color == 0xFF48514A || color == 0xFF343F3E)) color = AtlasMapChrome.TEXT;
         if (reference && color == 0xFF8A7A66) color = AtlasMapChrome.BRASS;
         int luminance = (color >> 16 & 255)*3 + (color >> 8 & 255)*6 + (color & 255);
@@ -1803,14 +1622,7 @@ public class AtlasScreen extends Screen {
                         outline.remove(hit[1]);
                         AtlasRegion trimmed = vertexEditRegion.withOutline(outline,
                                 vertexEditRegion.labelX(), vertexEditRegion.labelZ());
-                        AtlasRegion conflict = AtlasContent.get().overlapsSibling(trimmed);
-                        if (conflict != null) {
-                            message("删除后会与「" + conflict.name() + "」重叠，已取消");
-                            return true;
-                        }
-                        applyRegion(trimmed);
-                        vertexEditRegion = trimmed;
-                        message("已删除顶点（剩 " + outline.size() + " 个）");
+                        commitBoundary(trimmed);
                     } else {
                         beginVertexDrag(hit[1]);
                     }
@@ -1925,10 +1737,16 @@ public class AtlasScreen extends Screen {
             // 级联删除**全部后代**（不只一层），并清理所有引用 + 写墓碑
             List<AtlasRegion> descendants = AtlasContent.get().descendantsOf(target.id());
             int cleared = 0;
-            for (AtlasRegion descendant : descendants) {
-                cleared += AtlasContent.get().deleteRegionCascade(descendant.id());
-            }
-            cleared += AtlasContent.get().deleteRegionCascade(target.id());
+            var content=AtlasContent.get();
+            content.beginTransaction();
+            try {
+                for (AtlasRegion descendant : descendants) {
+                    cleared += content.deleteRegionCascade(descendant.id());
+                }
+                cleared += content.deleteRegionCascade(target.id());
+                content.commitTransaction();
+            }catch(RuntimeException | Error error){content.rollbackTransaction();throw error;}
+            RegionModelScreen.discardViewerCache();
             message("已删除区域：" + target.name()
                     + (descendants.isEmpty() ? "" : "（含 " + descendants.size() + " 个子区域）")
                     + (cleared == 0 ? "" : "，已解除 " + cleared + " 处要素归属"));
@@ -2358,6 +2176,45 @@ public class AtlasScreen extends Screen {
         return region.withBasic(name, labelText, unlockId, image);
     }
 
+    // Validate all affected contours before a single undoable write.
+    private void commitBoundary(AtlasRegion candidate){
+        var content=AtlasContent.get();
+        var changes=new ArrayList<AtlasRegion>();
+        AtlasRegion edited=candidate;
+        try{
+            if(!RegionPartition.overlap(candidate.outline(),candidate.outline()))
+                throw new IllegalArgumentException("边界没有面积，已取消");
+            if(candidate.isChild()){
+                var parent=content.regionById(candidate.parent());
+                if(parent==null)throw new IllegalArgumentException("找不到上级区域");
+                edited=RegionPartition.fitted(parent,candidate);
+            }else{
+                for(var child:content.childrenOf(candidate.id())){
+                    try{
+                        var fitted=RegionPartition.fitted(candidate,child);
+                        if(fitted!=child)changes.add(fitted);
+                    }catch(IllegalArgumentException e){
+                        throw new IllegalArgumentException(child.name()+" · "+e.getMessage());
+                    }
+                }
+            }
+            var conflict=content.overlapsSibling(edited);
+            if(conflict!=null)throw new IllegalArgumentException("与「"+conflict.name()+"」内部重叠，已取消");
+        }catch(IllegalArgumentException e){message(e.getMessage());return;}
+        int fitted=changes.size()+(edited==candidate?0:1);
+        changes.add(edited);
+        content.inTransaction(()->{
+            changes.forEach(content::replaceRegion);
+            content.saveAuthored();
+            return true;
+        });
+        if(vertexEditRegion!=null&&vertexEditRegion.id().equals(edited.id()))vertexEditRegion=edited;
+        selectedRegion=edited;
+        setLastSelectedRegion(edited);
+        rebuildButtons();
+        message(fitted>0?"已贴合 "+fitted+" 个小区域 · 可撤销":"边界已确认 · "+edited.outline().size()+" 个顶点");
+    }
+
     private void applyRegion(AtlasRegion region) {
         AtlasContent.get().replaceRegion(region);
         AtlasContent.get().saveAuthored();
@@ -2424,7 +2281,10 @@ public class AtlasScreen extends Screen {
                     && (next.isEmpty() || (content.regionById(next) != null
                     && !content.wouldCreateCycle(id, next)
                     && EditorBoundary.encloses(content.regionById(next).outline(), region.outline())))) {
-                applyRegion(region.withOwner(next, region.mapArea(), !next.isEmpty() && region.childLocksContent()));
+                var reassigned=region.withOwner(next, region.mapArea(), !next.isEmpty() && region.childLocksContent());
+                var overlap=content.overlapsSibling(reassigned);
+                if(overlap==null)applyRegion(reassigned);
+                else message("与「"+overlap.name()+"」内部重叠，无法调整层级");
             }
             minecraft.setScreen(form);
         }, Component.literal("将「" + region.name() + "」移到「" + destination + "」？"),
@@ -2646,46 +2506,19 @@ public class AtlasScreen extends Screen {
         return region == null ? "" : region.id();
     }
 
+    private boolean sharedEdges;
+    private double[] boundaryPoint(double x,double z,String excluded){
+        if(!sharedEdges||hasAltDown())return new double[]{x,z};
+        return com.biyi.atlas.map.RegionPartition.snap(AtlasContent.get().regionsAt(dimension,editLayer),
+                excluded,x,z,6.0/Math.max(0.001,pixelsPerBlock));
+    }
     private void addRegionPoint(double worldX, double worldZ) {
-        pendingRegion.add(new double[]{worldX, worldZ});
+        var pt=boundaryPoint(worldX,worldZ,"");
+        if(!pendingRegion.isEmpty()&&java.util.Arrays.equals(pt,pendingRegion.get(pendingRegion.size()-1)))return;
+        pendingRegion.add(pt);
         message("区域顶点 " + pendingRegion.size() + "（回车闭合成区域）");
     }
 
-    /** 新多边形是否"主要落在"该区域内部（中心点在内，或过半顶点在内）——用于父子归属判定。 */
-    private boolean mostlyInside(AtlasRegion region, List<double[]> points) {
-        if (points.isEmpty()) {
-            return false;
-        }
-        double centerX = 0.0D;
-        double centerZ = 0.0D;
-        for (double[] point : points) {
-            centerX += point[0];
-            centerZ += point[1];
-        }
-        if (region.contains(centerX / points.size(), centerZ / points.size())) {
-            return true;
-        }
-        int inside = 0;
-        for (double[] point : points) {
-            if (region.contains(point[0], point[1])) {
-                inside++;
-            }
-        }
-        return inside * 2 >= points.size();
-    }
-
-    /** 区域嵌套深度（顶层=0，带环保护）。 */
-    private int regionDepth(AtlasRegion region) {
-        int depth = 0;
-        String parent = region.parent();
-        java.util.Set<String> visited = new java.util.HashSet<>();
-        while (parent != null && !parent.isEmpty() && depth < 8 && visited.add(parent)) {
-            depth++;
-            AtlasRegion ancestor = AtlasContent.get().regionById(parent);
-            parent = ancestor == null ? "" : ancestor.parent();
-        }
-        return depth;
-    }
     private void cancelDrawing() {
         pendingRegion.clear();
         brushDragging = false;
@@ -2695,6 +2528,8 @@ public class AtlasScreen extends Screen {
     }
 
     private void finishRegion() {
+        if(pendingRegion.size()>1&&java.util.Arrays.equals(pendingRegion.get(0),pendingRegion.get(pendingRegion.size()-1)))
+            pendingRegion.remove(pendingRegion.size()-1);
         if (pendingRegion.size() < 3) {
             message("区域至少需要三个顶点");
             return;
@@ -2709,26 +2544,27 @@ public class AtlasScreen extends Screen {
         centerX /= pendingRegion.size();
         centerZ /= pendingRegion.size();
         AtlasContent content = AtlasContent.get();
-        // 落在已有区域里 → 自动成为它的子区域（取**最内层**的那个；不再要求 mapArea，
-        // 否则 mapArea=false 的旧大区域会让"在它里面再画一个"被判成同层重叠而画不出来）
-        AtlasRegion parent = null;
-        int parentDepth = -1;
-        for (AtlasRegion candidate : content.regionsAt(dimension, editLayer)) {
-            if (!EditorBoundary.encloses(candidate.outline(), pendingRegion)) {
-                continue;
+        AtlasRegion parent=null;
+        if(!RegionPartition.overlap(pendingRegion,pendingRegion)){message("请画出有效区域");return;}
+        for(var candidate:content.regionsAt(dimension,editLayer)){
+            if(candidate.isChild()||!RegionPartition.overlap(candidate.outline(),pendingRegion))continue;
+            if(parent!=null){message("跨越多个大区域，请分别绘制");return;}
+            if(EditorBoundary.encloses(pendingRegion,candidate.outline())){
+                message("不能覆盖整个已有区域");return;
             }
-            int depth = regionDepth(candidate);
-            boolean better = depth > parentDepth
-                    || (depth == parentDepth && parent != null && candidate.mapArea() && !parent.mapArea());
-            if (better) {
-                parent = candidate;
-                parentDepth = depth;
+            // Only infer a partial child when drawing starts in, or explicitly targets, this parent.
+            var first=pendingRegion.get(0);
+            if(!candidate.contains(first[0],first[1])&&!candidate.contains(centerX,centerZ)
+                    &&!EditorBoundary.encloses(candidate.outline(),pendingRegion)
+                    &&(selectedRegion==null||!candidate.id().equals(selectedRegion.id()))){
+                message("与大区域部分重叠，请选中大区域后绘制分区");return;
             }
+            parent=candidate;
         }
         String id;
         String name;
         if (parent != null) {
-            int n = content.childrenOf(parent.id()).size() + 1;
+            int n = content.nextChildNumber(parent.id(),content.childrenOf(parent.id()).size()+1);
             name = parent.name() + " · 分区 " + n;
             id = parent.id() + "/" + n;
             while (content.regionById(id) != null) {
@@ -2745,34 +2581,20 @@ public class AtlasScreen extends Screen {
                 0x5A4632, 0x7C8C5A, 40, name, centerX, centerZ, true,
                 AtlasRegion.UNLOCK_LICENSE, id, false, "", new ArrayList<>(),
                 parent == null ? "" : parent.id(), parent == null, true);   // 分层锁：子区域默认锁定即隐藏内容
-        AtlasRegion conflict = content.overlapsSibling(region);
-        if (conflict != null && parent == null && EditorBoundary.encloses(conflict.outline(), pendingRegion)) {
-            // 兜底：确实画在某个区域里面（例如凹形/中心点落在外面）→ 认它当父，而不是拒绝
-            parent = conflict;
-            int n2 = content.childrenOf(parent.id()).size() + 1;
-            name = parent.name() + " · 分区 " + n2;
-            id = parent.id() + "/" + n2;
-            while (content.regionById(id) != null) {
-                n2++;
-                id = parent.id() + "/" + n2;
-                name = parent.name() + " · 分区 " + n2;
-            }
-            region = new AtlasRegion(id, name, dimension, editLayer, new ArrayList<>(pendingRegion),
-                    0x5A4632, 0x7C8C5A, 40, name, centerX, centerZ, true,
-                    AtlasRegion.UNLOCK_LICENSE, id, false, "", new ArrayList<>(),
-                    parent.id(), false, true);
-            conflict = content.overlapsSibling(region);
+        var untrimmed=region;
+        if(parent!=null){
+            try{region=RegionPartition.fitted(parent,region);}
+            catch(IllegalArgumentException ex){message(ex.getMessage());return;}
         }
-        if (conflict != null) {
-            message("与已有区域「" + conflict.name() + "」重叠，已取消（同层区域不允许重叠；"
-                    + "要嵌套请把新区域整个画在它里面）");
-            pendingRegion.clear();
-            return;
+        AtlasRegion conflict=content.overlapsSibling(region);
+        if(conflict!=null){
+            message("与「"+conflict.name()+"」内部重叠，只能共用边界");
+            pendingRegion.clear();return;
         }
         content.addRegion(region);
         content.saveAuthored();
         if (parent != null) {
-            message("已创建子区域「" + name + "」（父：" + parent.name() + "）");
+            message("已创建子区域「"+name+"」"+(untrimmed!=region?" · 已贴合大区边界":""));
         } else {
             message("已创建大区域「" + name + "」（可在属性中配置许可证）");
         }
@@ -3089,7 +2911,9 @@ public class AtlasScreen extends Screen {
             String online=target==null?"—":AtlasMapSession.playerVersion(id);
             String draft=target==null?"—":AtlasMapSession.draftStatus(id);
             String hint=style?"待更新风格 · "+AtlasMapSession.draftStyle().name():"发布整个大区域 · 不含参考图和局部 3D 模型";
-            if(!sync.isBlank()&&!AtlasMapSession.collecting(id))hint=sync;
+            if(!sync.isBlank()&&!AtlasMapSession.collecting(id)&&publishStep!=PublishStep.PUBLISH)hint=sync;
+            if(publishStep==PublishStep.COLLECT&&AtlasMapSession.needsBoundaryUpdate(id))
+                hint=style?"先增量采集，风格将与新地形一起发布":"请按新边界增量采集";
             AtlasUiTheme.rect(g,x+1,y+1,w-2,20,0xff354638);
             g.drawString(font,title,x+8,y+7,0xfff6eedf,false);
             name=trimToWidth(name,w-font.width(title)-26);
@@ -3106,7 +2930,7 @@ public class AtlasScreen extends Screen {
                 case PUBLISH -> "发布后将替换玩家地图";
                 case PAUSE -> "采集在后台继续，可以返回编辑";
                 case STYLE -> "沿用已发布地形，不重新采集";
-                case COLLECT -> "采集完成后可发布 · 只改风格无需重新采集";
+                case COLLECT -> "复用已发布地形 · 原地改建请全量重采";
             },w-18),x+9,y+81,AtlasMapChrome.MUTED,false);
         }else if(benchMenu==EditorWorkbench.Action.MCP){
             int lineY=y+22;
@@ -3203,6 +3027,20 @@ public class AtlasScreen extends Screen {
                 }));
 
                 if(target.isChild())buttons.add(new AtlasButton(x + 162, y2+20, 98, 16, "3D 编辑与采样", null, () -> { if(minecraft.player!=null && minecraft.player.isCreative() && AtlasAuthoring.confirmed() && minecraft.level!=null && target.dimension().equals(minecraft.level.dimension().location())) minecraft.setScreen(new RegionModelScreen(this,target)); else message("请在区域所在维度以作者身份打开"); }));
+                if(target.isChild()||!AtlasContent.get().childrenOf(target.id()).isEmpty())
+                    drawerAction(target.isChild()?"贴合大区边界":"修正越界分区",()->commitBoundary(currentRegion(target.id())));
+                if(RegionModelScreen.hasModelData(target))drawerAction("删除 3D 模型",()->{
+                    if(RegionModelScreen.writingModel(target)){message("请等待模型保存完成");return;}
+                    minecraft.setScreen(new net.minecraft.client.gui.screens.ConfirmScreen(ok->{
+                        minecraft.setScreen(this);
+                        var live=AtlasContent.get().regionById(target.id());
+                        if(!ok||live==null||!AtlasAuthoring.confirmed()||!live.modelSlot().equals(target.modelSlot()))return;
+                        RegionModelScreen.discardViewerCache();
+                        applyRegion(live.withModelSlot(java.util.UUID.randomUUID().toString()));
+                        message("模型已移除，Ctrl+Z 可恢复");
+                    },net.minecraft.network.chat.Component.literal("删除「"+target.name()+"」的 3D 模型？"),
+                    net.minecraft.network.chat.Component.literal("移除草稿、建筑标注和发布模型，保留区域、楼层和路标。撤销记录过期后清理文件。")));
+                });
                 if(target.isChild())drawerAction("局部楼层",()->minecraft.setScreen(new RegionFloorsScreen(this,target.id(),this::applyRegion)));
                 if(target.isChild())buttons.add(new AtlasButton(x + 84, y2+20, 76, 16, "实景标注", null, () -> {
                     if (minecraft.level == null || !target.dimension().equals(minecraft.level.dimension().location())) {

@@ -38,10 +38,6 @@ public final class AtlasClientCommands {
                 .then(Commands.literal("load_area").then(Commands.argument("id",StringArgumentType.string())
                         .executes(context->{var area=com.biyi.atlas.map.AtlasContent.get().regionById(StringArgumentType.getString(context,"id"));
                             if(area!=null&&area.mapArea()&&AtlasUnlocks.isVisible(area.id())){AtlasMapSession.select(area);say("已切换区域："+area.name());}return 1;})))
-                .then(Commands.literal("resurvey").executes(context -> {
-                    say(TerrainSurveyor.refreshNearby());
-                    return 1;
-                }))
                 .then(Commands.literal("author")
                         .executes(context -> {
                             if (!AtlasAuthoring.allowed()) {

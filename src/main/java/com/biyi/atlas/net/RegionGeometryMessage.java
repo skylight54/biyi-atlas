@@ -21,10 +21,10 @@ public class RegionGeometryMessage {
     public record Payload(String id, String name, String parent, String unlockType, String unlockId,
                           boolean defaultUnlocked, boolean mapArea, boolean childLocksContent,
                           int lineRgb, int fillRgb, int fillAlpha, double labelX, double labelZ,
-                          boolean showOutlineWhenLocked, List<double[]> outline, String image,String dimension,int layer,String labelText) {
+                          boolean showOutlineWhenLocked, List<double[]> outline, String image,String dimension,int layer,String labelText,String modelSlot,String unlockHint) {
         Payload withLabel(String label){
             return new Payload(id,name,parent,unlockType,unlockId,defaultUnlocked,mapArea,childLocksContent,
-                    lineRgb,fillRgb,fillAlpha,labelX,labelZ,showOutlineWhenLocked,outline,image,dimension,layer,label);
+                    lineRgb,fillRgb,fillAlpha,labelX,labelZ,showOutlineWhenLocked,outline,image,dimension,layer,label,modelSlot,unlockHint);
         }
     }
 
@@ -41,7 +41,7 @@ public class RegionGeometryMessage {
             payloads.add(new Payload(entry.id(), entry.name(), entry.parent(), entry.unlockType(),
                     entry.unlockId(), entry.defaultUnlocked(), entry.mapArea(), entry.childLocksContent(),
                     entry.lineRgb(), entry.fillRgb(), entry.fillAlpha(), entry.labelX(), entry.labelZ(),
-                    entry.showOutlineWhenLocked(), entry.outline(), entry.image(),entry.dimension(),entry.layer(),entry.labelText()));
+                    entry.showOutlineWhenLocked(), entry.outline(), entry.image(),entry.dimension(),entry.layer(),entry.labelText(),entry.modelSlot(),entry.pass().unlockHint()));
         }
         return new RegionGeometryMessage(payloads);
     }
@@ -64,14 +64,14 @@ public class RegionGeometryMessage {
             buffer.writeDouble(payload.labelZ());
             buffer.writeBoolean(payload.showOutlineWhenLocked());
             buffer.writeUtf(payload.image());
-            buffer.writeUtf(payload.dimension());buffer.writeInt(payload.layer());
+            buffer.writeUtf(payload.dimension());buffer.writeInt(payload.layer());buffer.writeUtf(payload.modelSlot(),36);buffer.writeUtf(payload.unlockHint(),64);
             buffer.writeVarInt(payload.outline().size());
             for (double[] point : payload.outline()) {
-                buffer.writeVarInt((int) Math.round(point[0] * 16.0D));
-                buffer.writeVarInt((int) Math.round(point[1] * 16.0D));
+                buffer.writeDouble(point[0]);
+                buffer.writeDouble(point[1]);
             }
         }
-        // Optional tail keeps the original protocol-7 records readable, including old servers without labels.
+        // Only non-default labels need a tail record.
         for(int i=0;i<message.regions.size();i++){
             var region=message.regions.get(i);
             if(!region.labelText().isBlank()&&!region.labelText().equals(region.name())){
@@ -101,16 +101,16 @@ public class RegionGeometryMessage {
             double labelZ = buffer.readDouble();
             boolean showOutlineWhenLocked = buffer.readBoolean();
             String image = buffer.readUtf();
-            String dimension=buffer.readUtf();int layer=buffer.readInt();
+            String dimension=buffer.readUtf();int layer=buffer.readInt();String modelSlot=buffer.readUtf(36);String unlockHint=buffer.readUtf(64);
             int points = buffer.readVarInt();
             if(points<0||points>100000)throw new IllegalArgumentException("区域顶点数量超出限制");
             List<double[]> outline = new ArrayList<>(points);
             for (int p = 0; p < points; p++) {
-                outline.add(new double[]{buffer.readVarInt() / 16.0D, buffer.readVarInt() / 16.0D});
+                outline.add(new double[]{buffer.readDouble(), buffer.readDouble()});
             }
             payloads.add(new Payload(id, name, parent, unlockType, unlockId, defaultUnlocked, mapArea,
                     childLocksContent, lineRgb, fillRgb, fillAlpha, labelX, labelZ,
-                    showOutlineWhenLocked, outline, image,dimension,layer,name));
+                    showOutlineWhenLocked, outline, image,dimension,layer,name,modelSlot,unlockHint));
         }
         int previous=-1;
         while(buffer.isReadable()){

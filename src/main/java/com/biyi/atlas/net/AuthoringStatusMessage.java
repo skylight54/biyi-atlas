@@ -35,7 +35,6 @@ public class AuthoringStatusMessage {
             PublishClient.reset();
             if (!message.allowed) {
                 com.biyi.atlas.client.AtlasMapSession.reset();
-                com.biyi.atlas.client.AtlasTerrainTiles.reset();
             }
             AtlasAuthoring.apply(message.allowed);
         });

@@ -210,8 +210,6 @@ public final class EditorChecks {
         var bench = new EditorWorkbench();
         assert bench.sourceStatus(0,true).equals("实景参考 · 日景");
         assert bench.sourceStatus(1,true).contains("楼层 1");
-        bench.surface=EditorWorkbench.Surface.BASE;
-        assert bench.sourceStatus(0,true).equals("工作画布 · 俯视");
     }
 
     private static void checkRegionSelection(){

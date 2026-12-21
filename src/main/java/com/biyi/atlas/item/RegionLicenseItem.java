@@ -78,7 +78,7 @@ public class RegionLicenseItem extends Item {
             }
             AtlasUnlockManager.grant(serverPlayer,region);
             if(!AtlasUnlockManager.unlocked(serverPlayer).contains(region))return InteractionResultHolder.fail(stack);
-            player.displayClientMessage(Component.literal(entry.name().equals(region)?"已解锁区域":"已解锁区域 · "+entry.name()),false);
+            player.displayClientMessage(Component.literal(entry.pass().hint(entry.name().equals(region)?"已解锁区域":"已解锁区域 · "+entry.name())),false);
             stack.shrink(1);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());

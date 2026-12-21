@@ -246,10 +246,7 @@ public final class AtlasContent {
         return false;
     }
 
-    /**
-     * 同层重叠检测：candidate 与"同父级/同层"的其它区域若多边形有交，返回与之冲突的区域。
-     * 用包围盒快速排除 + 顶点包含判定（够用且可解释；不追求精确多边形求交）。
-     */
+    /** Siblings can share vertices and complete edges, never interior area. */
     public AtlasRegion overlapsSibling(AtlasRegion candidate) {
         double[] a = candidate.bounds();
         for (AtlasRegion other : regions.values()) {
@@ -267,21 +264,25 @@ public final class AtlasContent {
             if (a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]) {
                 continue;
             }
-            // 包围盒相交 → 再判顶点包含（任一方向）
-            if (containsAny(other, candidate) || containsAny(candidate, other)) {
+            if (RegionPartition.overlap(other.outline(),candidate.outline())) {
                 return other;
             }
         }
         return null;
     }
 
-    private boolean containsAny(AtlasRegion host, AtlasRegion guest) {
-        for (double[] point : guest.outline()) {
-            if (host.contains(point[0], point[1])) {
-                return true;
-            }
-        }
-        return false;
+    private java.util.Set<String> reservedAssets(){
+        if("unknown".equals(worldKey))return java.util.Set.of();
+        try{return editHistory().reservedAssets();}
+        catch(java.io.IOException e){throw new IllegalStateException("无法确认撤销记录中的区域编号",e);}
+    }
+
+    public int nextChildNumber(String parent,int start) {
+        int n=start;
+        var reserved=reservedAssets();
+        while(regions.containsKey(parent+"/"+n)||removedRegions.contains(parent+"/"+n)
+                ||reserved.contains(RegionAssets.terrain(parent+"/"+n)))n++;
+        return n;
     }
 
     /** 生成不冲突的区域 id（P0-1：绝不复用已存在的 id）。 */
@@ -294,6 +295,8 @@ public final class AtlasContent {
         for (String id : removedRegions) {
             max = Math.max(max, numericSuffix(id));
         }
+        var reserved=reservedAssets();
+        while(reserved.contains(RegionAssets.terrain("region_"+(max+1))))max++;
         return "region_" + (max + 1);
     }
 
@@ -843,6 +846,8 @@ public final class AtlasContent {
         return root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    public EditHistory editHistory(){return new EditHistory(authoredFile(worldKey));}
+
     /** Keep rejected edits outside content.json, undo history and exported projects. */
     public Path saveConflict(java.util.UUID operation, byte[] snapshot) throws java.io.IOException {
         Path target = authoredFile(worldKey).resolveSibling("conflicts").resolve(operation + ".json");
@@ -1294,7 +1299,7 @@ public final class AtlasContent {
             if (saveListener != null) {
                 saveListener.run();
             }
-            LOGGER.info("[BiyiAtlas] authored content saved: {} region(s), {} place(s), {} road(s), {} map(s) -> {}",
+            LOGGER.debug("[BiyiAtlas] authored content saved: {} region(s), {} place(s), {} road(s), {} map(s) -> {}",
                     authoredRegions.size(), authoredPlaces.size(), authoredRoads.size(), authoredMaps.size(), file);
         } catch (Exception e) {
             LOGGER.warn("[BiyiAtlas] cannot save authored content: {}", e.toString());

@@ -59,6 +59,12 @@ public final class ProjectRevision {
         int roadVersion = roads.has("schema") ? roads.get("schema").getAsInt() : 0;
         if (BiyiSchema.tooNew(fileVersion, regionVersion, roadVersion) || BiyiSchema.interrupted(regionVersion, roadVersion))
             throw new IllegalArgumentException("工程版本不支持写入");
+        // Only a successful, current-base project commit can retire generated files.
+        var expired=RegionAssets.names(doc,RegionAssets.EXPIRED);
+        doc.remove(RegionAssets.EXPIRED);
+        if(prior!=null&&prior.has(META))
+            expired.addAll(RegionAssets.names(prior.getAsJsonObject(META),RegionAssets.EXPIRED));
+        expired.removeAll(RegionAssets.keys(doc));
         doc.remove(META);
         String next = UUID.randomUUID().toString();
         JsonObject entry = new JsonObject();
@@ -66,11 +72,18 @@ public final class ProjectRevision {
         entry.addProperty("digest", fingerprint);
         entry.addProperty("revision", next);
         ledger.add(id, entry);
+        while(ledger.size()>256)ledger.remove(ledger.keySet().iterator().next());
         JsonObject meta = new JsonObject();
         meta.addProperty("revision", next);
         meta.add("operations", ledger);
         doc.add(META, meta);
         AtomicIo.writeAtomic(path, doc.toString().getBytes(StandardCharsets.UTF_8));
+        if(!expired.isEmpty()&&!RegionAssets.clean(path.getParent(),expired,true)){
+            // The project was committed. Retry locked files on the next accepted edit.
+            meta.add(RegionAssets.EXPIRED,RegionAssets.array(expired));
+            try{AtomicIo.writeAtomic(path,doc.toString().getBytes(StandardCharsets.UTF_8));}
+            catch(java.io.IOException e){com.mojang.logging.LogUtils.getLogger().warn("未能持久化缓存清理队列",e);}
+        }
         return result(id, AreaPublishReceipt.Outcome.PUBLISHED, next, "", true);
     }
 

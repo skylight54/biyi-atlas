@@ -83,7 +83,7 @@ public final class AtlasServerContent {
                     new ArrayList<>(),
                     payload.parent(),
                     payload.mapArea(),
-                    payload.childLocksContent()));
+                    payload.childLocksContent()).withModelSlot(payload.modelSlot()).withPass(new com.biyi.atlas.map.RegionPass("","",true,payload.unlockHint())));
         }
         AtlasContent content = AtlasContent.get();
         if(AtlasAuthoring.allowed())content.removeServerRegions(new ArrayList<>(SERVER_REGIONS.keySet()));

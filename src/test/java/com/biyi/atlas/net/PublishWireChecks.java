@@ -12,7 +12,13 @@ import java.util.*;
 public final class PublishWireChecks {
     public static void run(JsonObject fixture) throws Exception {
         var regions = new LinkedHashMap<String,AtlasRegionRegistry.Entry>();
-        AtlasRegionRegistry.mergeDocument(fixture.toString(), regions);
+        var wireFixture=fixture.deepCopy();
+        var example=wireFixture.getAsJsonArray("regions").get(0).getAsJsonObject();
+        example.getAsJsonArray("outline").get(0).getAsJsonArray().set(0,new com.google.gson.JsonPrimitive(-160.1234567));
+        String slot=UUID.randomUUID().toString();
+        example.addProperty("modelSlot",slot);
+        example.addProperty("unlockHint","已抵达河湾");
+        AtlasRegionRegistry.mergeDocument(wireFixture.toString(), regions);
         var geometry=RegionGeometryMessage.of(regions.values());
         for(boolean customLabel:new boolean[]{false,true}){
             var rows=new ArrayList<>(geometry.regions());
@@ -22,6 +28,9 @@ public final class PublishWireChecks {
             try{
                 RegionGeometryMessage.encode(new RegionGeometryMessage(rows),wire);
                 var decoded=RegionGeometryMessage.decode(wire).regions().get(0);
+                if(!slot.equals(decoded.modelSlot())||!"已抵达河湾".equals(decoded.unlockHint())
+                        ||!Arrays.deepEquals(first.outline().toArray(),decoded.outline().toArray()))
+                    throw new AssertionError("model, hint and exact boundary roundtrip");
                 if(!decoded.name().equals(first.name())||!decoded.labelText().equals(customLabel?"亚当":first.labelText()))
                     throw new AssertionError("region label roundtrip");
             }finally{wire.release();}
@@ -33,6 +42,14 @@ public final class PublishWireChecks {
         if (!InkStyle.read(styled).equals(InkStyle.ORIGINAL)) throw new AssertionError("legacy style");
         var custom = new InkStyle(10, 30, -80, 18, 70);
         custom.write(styled);
+        var live=styled.copy();
+        live.putString("revision","r1");live.putString("shape","original");live.putBoolean("complete",true);
+        var styleOnly=styled.copy();styleOnly.putString("styleBase","r1");
+        AreaTerrainMessage.validateStyle(live,"original",false,styleOnly);
+        try{
+            AreaTerrainMessage.validateStyle(live,"adjusted",false,styleOnly);
+            throw new AssertionError("style-only accepted a changed region");
+        }catch(IOException expected){if(!expected.getMessage().contains("增量采集"))throw expected;}
         for (boolean author : new boolean[]{true,false}) {
             var delivery = AreaTerrainMessage.visibleTerrain(styled, regions.get("bay"), regions.values(),
                     Set.of("bay"), author);

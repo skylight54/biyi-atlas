@@ -41,7 +41,7 @@ public final class RegionModelServer {
         return server.getWorldPath(LevelResource.ROOT).resolve("data/biyi_atlas_models");
     }
     private static Source source(MinecraftServer server,AtlasRegionRegistry.Entry region){
-        String file=ReleasedRegionModel.fileName(region.dimension(),region.id());
+        String file=ReleasedRegionModel.fileName(region.dimension(),region.id(),region.modelSlot());
         var stored=directory(server).resolve(file);
         if(!server.isDedicatedServer()){
             var save=server.getWorldPath(LevelResource.LEVEL_DATA_FILE).getParent().getFileName().toString();
@@ -123,7 +123,7 @@ public final class RegionModelServer {
         var files=ProjectBundle.inspect(archive);AtlasRegionRegistry.refreshIfStale(server);
         var writes=new LinkedHashMap<Path,byte[]>();
         for(var area:AtlasRegionRegistry.entries()){
-            String name=ReleasedRegionModel.fileName(area.dimension(),area.id());
+            String name=ReleasedRegionModel.fileName(area.dimension(),area.id(),area.modelSlot());
             var bytes=files.get("local/"+ReleasedRegionModel.PUBLISHED+"/"+name);
             if(bytes==null)continue;
             ReleasedRegionModel.decode(bytes);

@@ -314,6 +314,12 @@ public final class RegionModelScreen extends Screen {
         for(var child:childRegions(area))if(AtlasVisibility.regionVisible(child.id()) && modelAvailable(child))sources.add(child);
         return sources;
     }
+    static boolean writingModel(AtlasRegion region){
+        return WRITING_DRAFTS.contains(file(region,"model-workspace"));
+    }
+    static boolean hasModelData(AtlasRegion region){
+        return writingModel(region)||Files.isRegularFile(file(region,"model-workspace"))||modelAvailable(region);
+    }
     static boolean modelAvailable(AtlasRegion region){
         return AtlasServerContent.modelRevision(region.id())!=null||Files.isRegularFile(publishedFile(region));
     }
@@ -471,7 +477,7 @@ public final class RegionModelScreen extends Screen {
         long ttl=bytes>128L*1024*1024||cachedView.blocks.size()>500_000?15_000:60_000;
         if(now-cachedView.storedAt>=ttl)discardViewerCache();
     }
-    private static void discardViewerCache(){
+    static void discardViewerCache(){
         if(cachedView==null)return;
         cachedView.mesh.close();
         if(cachedView.spare!=null)cachedView.spare.mesh.close();
@@ -551,7 +557,7 @@ public final class RegionModelScreen extends Screen {
         super(Component.literal("区域模型工作台"));this.parent=parent;this.area=area;this.viewer=viewer;this.views=views;preview=viewer;
     }
     private static Path file(AtlasRegion area,String directory){
-        String name=ReleasedRegionModel.fileName(area.dimension().toString(),area.id());
+        String name=ReleasedRegionModel.fileName(area.dimension().toString(),area.id(),area.modelSlot());
         return AtlasStorage.dataDir().resolve(directory).resolve(name);
     }
     private Path draftFile(){return file(area,"model-workspace");}

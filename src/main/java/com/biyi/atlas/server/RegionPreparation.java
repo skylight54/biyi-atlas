@@ -17,7 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
-/** Game-thread draft session. The publisher consumes compressed immutable tile copies. */
+/** Game-thread draft session. Named areas merge directly. Only external rectangle consumers need compressed tiles. */
 @Mod.EventBusSubscriber(modid=BiyiAtlas.MODID)
 public final class RegionPreparation {
     public enum State { RUNNING, PAUSED, PARTIAL, COMPLETE }
@@ -35,9 +35,12 @@ public final class RegionPreparation {
         final Set<ChunkPos> missing=new LinkedHashSet<>(), failed=new LinkedHashSet<>();
         final int total;
         State state=State.RUNNING;
-        final TerrainSurvey projection = new TerrainSurvey();
+        TerrainSurvey projection = new TerrainSurvey();
         String baseRevision;
-        boolean finalized;
+        boolean finalized, dirty;
+        int checkpointed, reused;
+        CompletableFuture<TerrainReuse> reuse;
+        final Map<ChunkPos,CompletableFuture<ChunkAccess>> ahead=new HashMap<>();
         int bytes, column, reliefCell, acknowledged;
         NativeSurfaceTile.Column[] columns=new NativeSurfaceTile.Column[256];
         NativeSurfaceTile snapshot;
@@ -87,16 +90,17 @@ public final class RegionPreparation {
         if(bytes!=null){job.bytes-=bytes.length;job.acknowledged++;}
     }
     public static void start(ServerPlayer p,String id){start(p,id,false);}
-    public static void start(ServerPlayer p,String id,boolean expand){
+    public static void start(ServerPlayer p,String id,boolean expand){start(p,id,expand,false);}
+    public static void start(ServerPlayer p,String id,boolean expand,boolean full){
         var area=AtlasRegionRegistry.entry(id);
         if(area==null||!area.mapArea()||area.layer()!=0||!p.level().dimension().location().toString().equals(area.dimension()))return;
-        begin(p,id,area.outline(),expand);
+        begin(p,id,area.outline(),expand,full);
     }
     public static UUID rectangle(ServerPlayer p,int x1,int z1,int x2,int z2,boolean expand){
         if(x1>=x2 || z1>=z2)return null;
-        return begin(p,"",List.of(new double[]{x1,z1},new double[]{x2,z1},new double[]{x2,z2},new double[]{x1,z2}),expand);
+        return begin(p,"",List.of(new double[]{x1,z1},new double[]{x2,z1},new double[]{x2,z2},new double[]{x1,z2}),expand,true);
     }
-    private static UUID begin(ServerPlayer p,String area,List<double[]> shape,boolean expand){
+    private static UUID begin(ServerPlayer p,String area,List<double[]> shape,boolean expand,boolean full){
         if(!authorized(p)||shape.size()<3)return null;
         if(job!=null && (job.state==State.RUNNING || (!owner(p) && !(job.finalized && job.state==State.COMPLETE)))){
             AreaTerrainMessage.progress(p,area,"请先结束当前采样任务");return null;
@@ -116,14 +120,13 @@ public final class RegionPreparation {
         targets.sort(Comparator.comparingDouble(c->Math.hypot(c.getMiddleBlockX()-p.getX(),c.getMiddleBlockZ()-p.getZ())));
         job=new Job(p.getUUID(),p.serverLevel(),area,shape,expand,targets);
         if (!area.isEmpty()) {
-            try { job.baseRevision=AreaTerrainMessage.terrainRevision(p,area); }
-            catch (java.io.IOException ex) { AreaTerrainMessage.progress(p,area,"读取底图版本失败"); job=null; return null; }
+            job.reuse=AreaTerrainMessage.prepareReuse(p,area,List.copyOf(targets),shape.stream().map(double[]::clone).toList(),full);
         }
         report(p);return job.id;
     }
     private static void report(ServerPlayer p){
         Progress s=job.progress();
-        AreaTerrainMessage.progress(p,s.area(),"草稿 "+s.state()+" · "+s.done()+" / "+s.total()+" · 缺失 "+s.missing()+" · 失败 "+s.failed());
+        AreaTerrainMessage.progress(p,s.area(),"草稿 "+s.state()+" · "+s.done()+" / "+s.total()+(job.reused>0?" · 复用 "+job.reused:"")+" · 缺失 "+s.missing()+" · 失败 "+s.failed());
     }
     public static void cancel(ServerPlayer p){
         if(owner(p)&&job.state==State.RUNNING){job.state=State.PAUSED;report(p);}
@@ -152,21 +155,45 @@ public final class RegionPreparation {
             }
         }
         if(job.state!=State.RUNNING)return;
-        if (!job.queue.isEmpty()) step(job);
+        if(job.reuse!=null){
+            if(!job.reuse.isDone())return;
+            try{
+                var plan=job.reuse.join();
+                job.reuse=null;
+                job.baseRevision=plan.revision();
+                job.queue.removeIf(plan.skip()::contains);
+                job.projection=plan.retained();
+                job.reused=job.acknowledged=job.checkpointed=plan.skip().size();
+                if(job.queue.isEmpty()&&job.projection.size()==0){
+                    AreaTerrainMessage.progress(p,job.area,"区域内无完整采样格，请调整边界");job=null;return;
+                }
+                report(p);
+            }catch(java.util.concurrent.CompletionException ex){
+                AreaTerrainMessage.progress(p,job.area,"读取已发布地形失败，请检查文件");job=null;return;
+            }
+        }
+        if (!job.queue.isEmpty()) {
+            if(job.area.isEmpty())step(job);
+            else{
+                long deadline=System.nanoTime()+3_000_000L;
+                prefetch(job);
+                for(int i=0;i<4&&job.state==State.RUNNING;i++){
+                    int previous=job.queue.size();
+                    step(job,deadline);
+                    if(job.queue.size()==previous||System.nanoTime()>=deadline)break;
+                }
+            }
+        }
         else job.state = job.missing.isEmpty() && job.failed.isEmpty() ? State.COMPLETE : State.PARTIAL;
         boolean ended = job.state != State.RUNNING;
-        if (!job.area.isEmpty() && (ended || event.getServer().getTickCount()%100 == 0)
-                && (!job.tiles.isEmpty() || ended && !job.finalized && job.acknowledged > 0)) {
+        if (!job.area.isEmpty() && (ended || job.dirty && job.acknowledged-job.checkpointed>=16
+                && event.getServer().getTickCount()%100==0) && job.acknowledged>0 && !job.finalized) {
             try {
-                for (byte[] bytes : job.tiles.values()) {
-                    var tile = NbtIo.readCompressed(new java.io.ByteArrayInputStream(bytes));
-                    var projected = new TerrainSurvey();
-                    projected.load(tile.getCompound("terrain"));
-                    job.projection.mergeFrom(projected);
-                }
                 AreaTerrainMessage.storePrepared(p,job.area,job.projection,job.baseRevision,job.state==State.COMPLETE);
-                for (var pos : ready(p,job.id)) acknowledge(p,job.id,pos);
+                job.checkpointed=job.acknowledged;
+                job.dirty=false;
                 job.finalized = ended;
+                if(job.finalized&&job.state==State.COMPLETE)job.projection=new TerrainSurvey();
             } catch (java.util.ConcurrentModificationException conflict) {
                 AreaTerrainMessage.progress(p,job.area,"发布版本已改变，请重新采样");
                 job=null;
@@ -179,22 +206,41 @@ public final class RegionPreparation {
         }
         if(job.state!=State.RUNNING||event.getServer().getTickCount()%20==0)report(p);
     }
-    static void step(Job job){
+    private static CompletableFuture<ChunkAccess> read(Job j,ChunkPos pos){
+        var height=net.minecraft.world.level.LevelHeightAccessor.create(j.level.getMinBuildHeight(),j.level.getHeight());
+        var registry=j.level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+        return j.level.getChunkSource().chunkMap.read(pos).thenApplyAsync(tag->
+                tag.map(t->StoredSurveyChunk.read(height,registry,pos,t)).orElse(null));
+    }
+    // Existing, unloaded chunks only. Never send a live chunk or create a ticket on a worker.
+    private static void prefetch(Job j){
+        if(j.expand)return;
+        int left=4;
+        for(var pos:j.queue){
+            if(left--==0||j.ahead.size()>=4)break;
+            if(j.stored!=null&&pos.equals(j.queue.peek()))continue;
+            if(!j.ahead.containsKey(pos)&&j.level.getChunkSource().getChunkNow(pos.x,pos.z)==null){
+                try{j.ahead.put(pos,read(j,pos));}catch(RuntimeException ignored){break;}
+            }
+        }
+    }
+    static void step(Job job){step(job,System.nanoTime()+2_000_000L);}
+    private static void step(Job job,long deadline){
         if(job.state!=State.RUNNING)return;
         var pos=job.queue.element();
-        try{advance(job,pos);}
+        try{advance(job,pos,deadline);}
         catch(RuntimeException e){
-            com.mojang.logging.LogUtils.getLogger().warn("草稿采样失败 {}",pos,e);
+            if(job.failed.size()<3)com.mojang.logging.LogUtils.getLogger().warn("草稿采样失败 {}",pos,e);
             job.failed.add(pos);finishTile(job);
         }
         if(job.queue.isEmpty())job.state=job.missing.isEmpty()&&job.failed.isEmpty()?State.COMPLETE:State.PARTIAL;
 
     }
     private static void finishTile(Job j){
-        j.queue.remove();j.column=0;j.columns=new NativeSurfaceTile.Column[256];j.encoding=null;j.generation=null;j.stored=null;
+        j.ahead.remove(j.queue.remove());j.column=0;j.columns=new NativeSurfaceTile.Column[256];j.encoding=null;j.generation=null;j.stored=null;
         j.reliefCell=0;j.snapshot=null;j.tileProjection=null;j.reliefSampler=null;
     }
-    private static void advance(Job j,ChunkPos pos){
+    private static void advance(Job j,ChunkPos pos,long deadline){
         if(j.encoding!=null){
             if(!j.encoding.isDone())return;
             byte[] bytes=j.encoding.join();
@@ -204,12 +250,8 @@ public final class RegionPreparation {
         }
         ChunkAccess chunk=j.level.getChunkSource().getChunkNow(pos.x,pos.z);
         if(chunk==null && !j.expand){
-            if(j.stored==null){
-                var height=net.minecraft.world.level.LevelHeightAccessor.create(j.level.getMinBuildHeight(),j.level.getHeight());
-                var registry=j.level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
-                j.stored=j.level.getChunkSource().chunkMap.read(pos).thenApplyAsync(tag->
-                        tag.map(t->StoredSurveyChunk.read(height,registry,pos,t)).orElse(null));
-            }
+            if(j.stored==null)j.stored=j.ahead.remove(pos);
+            if(j.stored==null)j.stored=read(j,pos);
             if(!j.stored.isDone())return;
             chunk=j.stored.join();
         }
@@ -220,8 +262,7 @@ public final class RegionPreparation {
         }
         if(chunk==null){j.missing.add(pos);finishTile(j);return;}
         var light=StoredSurveyChunk.light(chunk,j.level);
-        long deadline=System.nanoTime()+2_000_000L;
-        for(int n=0;n<64 && j.column<256;n++){
+        for(int n=0;n<(j.area.isEmpty()?64:256) && j.column<256;n++){
             int i=j.column++, x=pos.getMinBlockX()+(i&15), z=pos.getMinBlockZ()+(i>>4);
             if(MapPolygon.contains(j.outline,x+.5,z+.5))
                 j.columns[i]=NativeSurfaceTile.read(chunk,x,z,j.level.getMinBuildHeight(),j.level.getMaxBuildHeight()-1,light);
@@ -245,6 +286,12 @@ public final class RegionPreparation {
         }
         var snapshot = j.snapshot;
         var projection = j.tileProjection;
+        if(!j.area.isEmpty()){
+            j.projection.mergeFrom(projection);
+            j.acknowledged++;j.dirty=true;
+            finishTile(j);
+            return;
+        }
         j.encoding=CompletableFuture.supplyAsync(()->{
             try(var out=new ByteArrayOutputStream()){
                 NbtIo.writeCompressed(snapshot.save(projection),out);return out.toByteArray();

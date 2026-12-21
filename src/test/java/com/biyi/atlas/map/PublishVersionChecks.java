@@ -40,6 +40,16 @@ public final class PublishVersionChecks {
         require(!delayed.changed() && delayed.receipt().outcome()==AreaPublishReceipt.Outcome.CONFLICT);
         require(delayed.receipt().currentRevision().equals(restored.receipt().currentRevision()));
         require(JsonParser.parseString(Files.readString(world)).getAsJsonObject().getAsJsonObject("Regions").getAsJsonArray("list").size()==2);
+        var folder=Files.createDirectories(root.resolve("biyi_atlas_terrain"));
+        var active=Files.createFile(folder.resolve(RegionAssets.terrain("bay")));
+        var expired=Files.createFile(folder.resolve(RegionAssets.terrain("archive")));
+        var gc=deleted.deepCopy();
+        gc.add(RegionAssets.EXPIRED,RegionAssets.array(java.util.Set.of(active.getFileName().toString(),expired.getFileName().toString())));
+        var gcBytes=gc.toString().getBytes(StandardCharsets.UTF_8);
+        require(!ProjectRevision.commit(world,UUID.randomUUID(),base,gcBytes).changed()&&Files.exists(expired));
+        require(ProjectRevision.commit(world,UUID.randomUUID(),restored.receipt().currentRevision(),gcBytes).changed());
+        require(Files.exists(active)&&!Files.exists(expired));
+        require(!JsonParser.parseString(Files.readString(world)).getAsJsonObject().has(RegionAssets.EXPIRED));
         System.out.println("PASS foundation bay/archive: delete, durable duplicate receipt, stale author conflict, disk reopen, other world and explicit restore");
     }
     private static void require(boolean ok) { if (!ok) throw new AssertionError(); }

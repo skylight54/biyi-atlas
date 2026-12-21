@@ -33,6 +33,7 @@ public final class TerrainChecks {
         check(HeldMapView.scroll(.35,Double.POSITIVE_INFINITY)==.35,"异常滚轮输入不改变倍率");
         checkFogReveal();
         checkEditHistory();
+        RegionLifecycleChecks.run();
         checkPresentationLibrary();
         checkPresentationRegistration();
         for(int[] window:new int[][]{{320,240},{420,240},{640,360},{853,533},{1280,720}}){
@@ -92,7 +93,7 @@ public final class TerrainChecks {
         var snapshot=source.tileSnapshot(0,0);source.put(10,10,100,TerrainSurvey.SNOW);
         check(TerrainSurvey.height(snapshot.get(10,10))==64,"后台烘焙快照与主线程修改隔离");
         var entry=new com.biyi.atlas.server.AtlasRegionRegistry.Entry("area","Area","","always","area",true,true,true,
-                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2,"亚当",RegionPass.DEFAULT);
+                0,0,0,50,50,true,polygon,"","minecraft:the_nether",-2,"亚当",RegionPass.DEFAULT,"");
         var packet=com.biyi.atlas.net.RegionGeometryMessage.of(java.util.List.of(entry));
         var buffer=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try{
@@ -208,7 +209,12 @@ public final class TerrainChecks {
             var terrain=world.resolve("data/biyi_atlas_terrain");
             java.nio.file.Files.writeString(terrain.resolve("x.art.nbt"),"archived");
             java.nio.file.Files.writeString(terrain.resolve("x.nbt"),"published");
+            var local=java.nio.file.Files.createDirectories(game.resolve("biyi_atlas/data/sp_source"));
+            java.nio.file.Files.writeString(local.resolve("minecraft_overworld.nbt"),"retired survey");
+            var orphan=RegionAssets.terrain("deleted");
+            java.nio.file.Files.writeString(terrain.resolve(orphan),"retired region");
             var playable=ProjectBundle.inspect(ProjectBundle.exportForPlayers(world,game,game.resolve("player.biyi.zip")));
+            check(!playable.containsKey("local/minecraft_overworld.nbt")&&!playable.containsKey("terrain/"+orphan),"玩家包排除旧本地底图与删除区域");
             check(playable.containsKey("terrain/x.nbt") && playable.keySet().stream().noneMatch(k->k.contains(".art.nbt")),
                     "玩家包保留地形，排除已封存图片");
             check(!new String(playable.get("content.json"),java.nio.charset.StandardCharsets.UTF_8).contains("retired"),

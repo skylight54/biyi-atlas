@@ -70,6 +70,7 @@ public final class AtlasStorage {
             for (Map.Entry<ResourceLocation, AtlasMapData> entry : DATA.entrySet()) {
                 Path file = dir.resolve(fileName(entry.getKey()));
                 CompoundTag tag = entry.getValue().save();
+                tag.remove("terrainSurvey");
                 NbtIo.writeCompressed(tag, file.toFile());
             }
             dirty = false;
@@ -101,6 +102,8 @@ public final class AtlasStorage {
         }
         try {
             CompoundTag tag = NbtIo.readCompressed(file.toFile());
+            // Discard the retired local 2D survey while keeping player waypoints and progress.
+            tag.remove("terrainSurvey");
             return AtlasMapData.load(tag);
         } catch (Exception e) {
             LOGGER.warn("[BiyiAtlas] failed to read {}: {}", file, e.toString());
@@ -112,7 +115,7 @@ public final class AtlasStorage {
         return dimension.getNamespace() + "_" + dimension.getPath().replace('/', '_') + ".nbt";
     }
 
-    static Path dataDir() {
+    public static Path dataDir() {
         File gameDir = Minecraft.getInstance().gameDirectory;
         return gameDir.toPath().resolve(BiyiAtlas.MODID).resolve("data").resolve(currentWorldKey());
     }

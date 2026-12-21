@@ -15,6 +15,7 @@ public final class PublishClient {
     private static String base;
     private static UUID operation;
     private static byte[] sent, queued, accepted;
+    private static java.util.Set<String> retiring=java.util.Set.of();
     private static AreaPublishReceipt last;
     private static String pauseReason;
     private static String pendingExport,pendingPass;
@@ -39,6 +40,7 @@ public final class PublishClient {
         base = null;
         operation = null;
         queued = sent = accepted = null;
+        retiring=java.util.Set.of();
         last = null;
         pauseReason = pendingExport = pendingPass = null;
         AreaTerrainMessage.resetRevisions();
@@ -61,6 +63,20 @@ public final class PublishClient {
         if (Arrays.equals(accepted, content)) return;
         operation = UUID.randomUUID();
         sent = content;
+        retiring=java.util.Set.of();
+        try{
+            retiring=AtlasContent.get().editHistory().expired();
+            if(!retiring.isEmpty()){
+                var doc=com.google.gson.JsonParser.parseString(new String(content,java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                var names=new com.google.gson.JsonArray();
+                retiring.forEach(names::add);
+                doc.add(com.biyi.atlas.map.RegionAssets.EXPIRED,names);
+                content=doc.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            }
+        }catch(Exception ex){
+            retiring=java.util.Set.of();
+            com.mojang.logging.LogUtils.getLogger().warn("撤销历史不可读，跳过文件回收",ex);
+        }
         AuthoringUploadMessage.sendAll(content, base, operation);
     }
     public static AreaPublishReceipt lastReceipt() { return last; }
@@ -119,6 +135,14 @@ public final class PublishClient {
             if (receipt.outcome() == AreaPublishReceipt.Outcome.PUBLISHED) {
                 base = receipt.currentRevision();
                 accepted = sent;
+                if(!retiring.isEmpty())try{
+                    var history=AtlasContent.get().editHistory();
+                    var done=history.expired();
+                    done.retainAll(retiring);
+                    if(com.biyi.atlas.map.RegionAssets.clean(com.biyi.atlas.client.AtlasStorage.dataDir(),done,false))
+                        history.acknowledge(done);
+                }catch(Exception ex){com.mojang.logging.LogUtils.getLogger().warn("本地缓存清理等待重试",ex);}
+                retiring=java.util.Set.of();
                 byte[] pending = queued;
                 queued = null;
                 if (pending != null) submit(pending);

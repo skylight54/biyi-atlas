@@ -46,13 +46,37 @@ public final class EditHistory {
         if(before.equals(after))return;
         var previous=load();var next=previous.deepCopy();var steps=next.getAsJsonArray("steps");
         int cursor=next.get("cursor").getAsInt();
-        while(steps.size()>cursor)steps.remove(steps.size()-1);
+        var dropped=new java.util.HashSet<String>();
+        while(steps.size()>cursor)dropped.addAll(RegionAssets.changes(steps.remove(steps.size()-1).getAsJsonObject()));
         if(!before.isEmpty()) {
             var step=new JsonObject();step.addProperty("before",before);step.addProperty("after",after);
+            RegionAssets.changes(step);
             steps.add(step);
         }
-        while(steps.size()>50 || (steps.size()>1&&next.toString().length()>16*1024*1024))steps.remove(0);
+        while(steps.size()>50 || (steps.size()>1&&next.toString().length()>16*1024*1024))
+            dropped.addAll(RegionAssets.changes(steps.remove(0).getAsJsonObject()));
+        RegionAssets.retire(next,JsonParser.parseString(after).getAsJsonObject(),dropped);
         next.addProperty("cursor",steps.size());commit(previous,next,before,after);
+    }
+    // An undone creation may still own files until its redo branch is dropped.
+    java.util.Set<String> reservedAssets() throws java.io.IOException {
+        var root=load();
+        var names=RegionAssets.names(root,RegionAssets.EXPIRED);
+        var steps=root.getAsJsonArray("steps");
+        for(int i=root.get("cursor").getAsInt();i<steps.size();i++)
+            names.addAll(RegionAssets.changes(steps.get(i).getAsJsonObject()));
+        return names;
+    }
+    public java.util.Set<String> expired() throws java.io.IOException {
+        return RegionAssets.names(load(),RegionAssets.EXPIRED);
+    }
+    public void acknowledge(java.util.Set<String> done) throws java.io.IOException {
+        var root=load();
+        var pending=RegionAssets.names(root,RegionAssets.EXPIRED);
+        if(!pending.removeAll(done))return;
+        if(pending.isEmpty())root.remove(RegionAssets.EXPIRED);
+        else root.add(RegionAssets.EXPIRED,RegionAssets.array(pending));
+        store(root);
     }
     public boolean move(boolean redo) throws java.io.IOException {
         var previous=load();var next=previous.deepCopy();var steps=next.getAsJsonArray("steps");

@@ -33,7 +33,6 @@ public final class ClientEvents {
                 AtlasScreen.openForMapKey();
             }
         }
-        TerrainSurveyor.tick();
         RegionModelScreen.expireViewerCache(net.minecraft.Util.getMillis());
         AtlasMapSession.tick();
         AtlasUnlockReveal.tick();
@@ -81,8 +80,6 @@ public final class ClientEvents {
         AtlasFogRenderer.reset();
         PlayerPinStore.clearSession();
         AtlasHud.clearSession();
-        AtlasTerrainTiles.reset();
-        TerrainSurveyor.reset();
         if (AtlasAuthoring.confirmed()) AtlasContent.get().saveAuthored();
         AtlasStorage.flushAndReset();
         AtlasTracker.clear();

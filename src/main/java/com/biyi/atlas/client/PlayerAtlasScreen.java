@@ -263,11 +263,13 @@ public class PlayerAtlasScreen extends AtlasScreen {
             relief.draw(g,relief.darkness(minecraft.level,delta),null,growing,growth);
         }
         String label=font.plainSubstrByWidth(shortRegionLabel(growing),width-48);
-        int mid=width/2,y=height-39,span=Math.max(64,font.width(label)/2+12);
+        String hint=!ready?"等待地形 · 空格跳过":growing.pass().hint("区域浮现")+" · 空格跳过";
+        hint=font.plainSubstrByWidth(hint,width-32);
+        int mid=width/2,y=height-39,span=Math.max(64,Math.max(font.width(label),font.width(hint))/2+12);
         g.fill(mid-span,y-4,mid+span,y+24,0xeb102329);
         g.fill(mid-span,y-5,mid-span+Math.round(2*span*growth),y-4,0xffffd990);
         g.drawCenteredString(font,label,mid,y,0xffffe5ae);
-        g.drawCenteredString(font,!ready?"等待地形 · 空格跳过":"区域浮现 · 空格跳过",mid,y+12,0xffa4d7ce);
+        g.drawCenteredString(font,hint,mid,y+12,0xffa4d7ce);
         return true;
     }
     private int layer(){return selectedLayer;}

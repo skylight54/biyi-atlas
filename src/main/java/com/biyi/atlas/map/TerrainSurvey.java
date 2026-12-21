@@ -111,12 +111,18 @@ public final class TerrainSurvey {
         return copy;
     }
     public TerrainSurvey filtered(java.util.function.BiPredicate<Double,Double> allowed){
+        return selectCells((x,z)->coversCell(allowed,x,z));
+    }
+    static boolean coversCell(java.util.function.BiPredicate<Double,Double> allowed,int x,int z){
+        return allowed.test(x*4.0,z*4.0)&&allowed.test(x*4.0+4,z*4.0+4)
+                &&allowed.test(x*4.0+4,z*4.0)&&allowed.test(x*4.0,z*4.0+4)
+                &&allowed.test(x*4.0+2,z*4.0+2);
+    }
+    TerrainSurvey selectCells(java.util.function.BiPredicate<Integer,Integer> keep){
         TerrainSurvey copy=new TerrainSurvey();
         for(var e:samples.long2IntEntrySet()){
             int x=AtlasMapData.keyX(e.getLongKey()),z=AtlasMapData.keyZ(e.getLongKey());
-            if(!allowed.test(x*4.0,z*4.0)||!allowed.test(x*4.0+4,z*4.0+4)
-                    ||!allowed.test(x*4.0+4,z*4.0)||!allowed.test(x*4.0,z*4.0+4)
-                    ||!allowed.test(x*4.0+2,z*4.0+2))continue;
+            if(!keep.test(x,z))continue;
             copy.samples.put(e.getLongKey(),e.getIntValue());
             var detail = relief.get(e.getLongKey());
             if (detail != null) copy.relief.put(e.getLongKey(), detail);

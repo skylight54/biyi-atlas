@@ -42,25 +42,30 @@ public final class ProjectBundle {
             files.put("history.json",Files.readAllBytes(history));
             files.put("history-base.json",Files.readAllBytes(history.resolveSibling("content.json")));
         }
-        collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"),
-                relative -> !playerBundle || playableTerrain(relative));
+        var reachable=RegionAssets.keys(json);
+        if(files.containsKey("history.json")){
+            var journal=JsonParser.parseString(new String(files.get("history.json"),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            for(var step:journal.getAsJsonArray("steps"))reachable.addAll(RegionAssets.changes(step.getAsJsonObject()));
+        }
+        collect(files,"terrain/",world.resolve("data/biyi_atlas_terrain"),relative->{
+            String name=relative.getFileName().toString();
+            if(name.endsWith(".draft"))name=name.substring(0,name.length()-6);
+            return (!playerBundle||playableTerrain(relative))&&(!RegionAssets.managed(name)||reachable.contains(name));
+        });
         if(!dedicated)collect(files,"authoring/",game.resolve("biyi_atlas/authoring/"+key));
         var local=game.resolve("biyi_atlas/data/"+key);
-        // Match RegionModelServer.source. Store a single published copy under the existing
-        // portable path so import and project models also work with earlier archive readers.
         String released="local/"+ReleasedRegionModel.PUBLISHED+"/";
-        var knownModels=new HashSet<String>();
-        if(json.has("Regions"))for(var entry:json.getAsJsonObject("Regions").getAsJsonArray("list")){
-            var region=entry.getAsJsonObject();
-            String dimension=region.has("dimension")?region.get("dimension").getAsString():"minecraft:overworld";
-            knownModels.add(ReleasedRegionModel.fileName(dimension,region.get("id").getAsString()));
-        }
         collect(files,released,world.resolve("data/biyi_atlas_models"),relative->
-                relative.getNameCount()==1 && knownModels.contains(relative.toString()) &&
+                relative.getNameCount()==1 && reachable.contains(relative.toString()) &&
                         (dedicated || !Files.isRegularFile(local.resolve(ReleasedRegionModel.PUBLISHED).resolve(relative))));
         if(!dedicated)collect(files,"local/",local,relative->{
             var directory=relative.getName(0).toString();
             if(directory.equalsIgnoreCase("players"))return false;
+            // Per-dimension exploration files include private waypoints and the retired client 2D survey.
+            if(relative.getNameCount()==1&&directory.endsWith(".nbt"))return false;
+            if((directory.equals(ReleasedRegionModel.PUBLISHED)||directory.equals(ReleasedRegionModel.LEGACY)
+                    ||directory.equals("model-workspace")||directory.equals("ink-drafts"))
+                    &&!reachable.contains(relative.getFileName().toString()))return false;
             if(!playerBundle)return true;
             if(directory.equalsIgnoreCase("model-workspace")||directory.equalsIgnoreCase("ink-drafts"))return false;
             // An explicitly published copy supersedes the earlier implicit publication in player packages.

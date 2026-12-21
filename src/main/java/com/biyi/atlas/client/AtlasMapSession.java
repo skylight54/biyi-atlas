@@ -9,30 +9,46 @@ public final class AtlasMapSession {
     private static TerrainSurvey terrain=new TerrainSurvey();
     private static InkStyle publishedStyle=InkStyle.ORIGINAL, draftStyle=InkStyle.ORIGINAL;
     private static String styleRevision="";
-    private static boolean prepared, detailed, publishedDetail, reduced;
-    private static String draftId="", progressArea="";
+    private static boolean prepared, detailed, publishedDetail, reduced, boundaryChanged;
+    private static String draftId="", progressArea="", receivedShape="";
     static boolean matches(String id){return active!=null&&active.id().equals(id);}
     static boolean collecting(String id){return id.equals(progressArea)&&(preparation.startsWith("草稿 RUNNING")||preparation.equals("正在请求采集…"));}
+    static boolean needsBoundaryUpdate(String id){
+        if(!matches(id))return false;
+        return !prepared&&boundaryChanged||staleShape(id);
+    }
+    private static boolean staleShape(String id){
+        var region=AtlasContent.get().regionById(id);
+        return region==null||!receivedShape.isEmpty()&&!receivedShape.equals(
+                PresentationSpec.shape(region.dimension().toString(),region.layer(),region.outline()));
+    }
     static boolean canPublish(String id){
-        return matches(id)&&prepared&&complete()&&detailed&&!reduced&&!collecting(id)
+        return matches(id)&&prepared&&complete()&&!staleShape(id)&&detailed&&!reduced&&!collecting(id)
                 &&!com.biyi.atlas.net.AreaTerrainMessage.publishing(id);
     }
     static boolean canPublishStyle(String id){
-        return matches(id)&&!prepared&&stylePending()&&!collecting(id)&&!styleRevision.isEmpty()
+        return matches(id)&&complete()&&!needsBoundaryUpdate(id)&&!prepared&&stylePending()&&!collecting(id)&&!styleRevision.isEmpty()
                 &&!ProjectRevision.EMPTY.equals(styleRevision)&&!com.biyi.atlas.net.AreaTerrainMessage.publishing(id);
     }
     static String playerVersion(String id){
         if(!matches(id)||state==AreaMapStatus.State.REQUESTING)return "正在读取发布版本…";
         if(state==AreaMapStatus.State.FAILED)return status;
         if(ProjectRevision.EMPTY.equals(styleRevision))return "尚未发布";
+        if(boundaryChanged||staleShape(id))return "大区域边界已变 · 待更新";
         if(reduced&&!prepared)return "传输已降级 · 请拆分大区域";
         return publishedDetail?"2.5D 精细地形":"仅有高度数据 · 请重新采集";
     }
     static String draftStatus(String id){
         if(!matches(id)||state==AreaMapStatus.State.REQUESTING)return "正在读取…";
         if(collecting(id))return preparation.replace("草稿 RUNNING","采集中");
+        if(prepared&&staleShape(id))return "边界已变 · 请重新采集";
         if(reduced&&prepared)return "超出传输上限 · 请拆分大区域";
-        if(prepared&&complete()&&detailed)return "已就绪 · "+terrain.size()+" 个采样点";
+        if(prepared&&complete()&&detailed){
+            int reuse=preparation.indexOf(" · 复用 ");
+            if(id.equals(progressArea)&&preparation.startsWith("草稿 COMPLETE")&&reuse>=0)
+                return "已就绪"+preparation.substring(reuse).split(" · 缺失")[0]+" 区块";
+            return "已就绪 · "+terrain.size()+" 个采样点";
+        }
         if(id.equals(progressArea)&&!preparation.isBlank()&&!preparation.startsWith("草稿 COMPLETE"))
             return preparation.replace("草稿 PAUSED","已暂停").replace("草稿 PARTIAL","有缺口");
         if(prepared)return complete()?"缺少地形细节 · 请重新采集":"未完成 · "+terrain.size()+" 个采样点";
@@ -46,8 +62,8 @@ public final class AtlasMapSession {
         return prepared?(complete()?"精细草稿":"采集中草稿"):"已发布";
     }
     private static void clearDelivery(){
-        prepared=detailed=publishedDetail=reduced=false;
-        draftId="";
+        prepared=detailed=publishedDetail=reduced=boundaryChanged=false;
+        draftId=receivedShape="";
     }
     static InkStyle style(){
         return Minecraft.getInstance().screen instanceof EditorPreviewScreen && AtlasAuthoring.confirmed()
@@ -68,8 +84,6 @@ public final class AtlasMapSession {
         InkStyleDraft.save(id,revision,style);
         draftStyle=style;
     }
-    private static boolean renderingAuthor;
-    private static String renderKey="";
     private static int timer;
     private static String status="未选择地图范围";
     private static long lastProgress;
@@ -90,7 +104,6 @@ public final class AtlasMapSession {
             if(!AtlasAuthoring.confirmed()){
                 terrain=new TerrainSurvey();
                 InkReliefMap.reset();
-                AtlasTerrainTiles.reset();
             }
             status=AtlasAuthoring.confirmed()?"2.5D 地图尚未发布（当前仅本地预览）":"该区域尚未发布 2.5D 地图";
         }
@@ -118,7 +131,7 @@ public final class AtlasMapSession {
         return best;
     }
     public static AtlasRegion active(){return active;}
-    public static void reset(){ReliefMapScreen.clearCache();InkReliefMap.reset();active=null;clearDelivery();progressArea="";state=AreaMapStatus.State.NO_AREA;preparation="尚未启动区域加载";terrain=new TerrainSurvey();renderKey="";timer=0;status="未选择地图范围";com.biyi.atlas.net.AreaTerrainMessage.clearTerrain();}
+    public static void reset(){ReliefMapScreen.clearCache();InkReliefMap.reset();active=null;clearDelivery();progressArea="";state=AreaMapStatus.State.NO_AREA;preparation="尚未启动区域加载";terrain=new TerrainSurvey();timer=0;status="未选择地图范围";com.biyi.atlas.net.AreaTerrainMessage.clearTerrain();}
     public static void tick(){
         var c=Minecraft.getInstance();
         if(c.player==null||c.level==null||++timer%5!=0)return;
@@ -130,7 +143,6 @@ public final class AtlasMapSession {
             if(current==null || !current.mapArea() || (!editing&&!AtlasVisibility.regionVisible(active.id()))
                     || (c.screen==null && !current.dimension().equals(c.level.dimension().location()))){
                 reset();
-                AtlasTerrainTiles.reset();
             }else if(current!=active)select(current);
         }
         if(c.screen==null || active==null){
@@ -168,46 +180,29 @@ public final class AtlasMapSession {
         status="正在请求区域底图…";
         lastProgress=net.minecraft.Util.getMillis();
         retried=false;
-        terrain=AtlasAuthoring.confirmed()?AtlasStorage.get(area.dimension()).terrain().filtered((x,z)->area.contains(x,z)):new TerrainSurvey();
-        AtlasTerrainTiles.reset();
+        terrain=new TerrainSurvey();
         if(c.getConnection()!=null)com.biyi.atlas.net.AreaTerrainMessage.request(area.id());
     }
     public static TerrainSurvey terrain(){return terrain;}
     public static void receive(String id,net.minecraft.nbt.CompoundTag tag){
         if(active==null||!active.id().equals(id))return;
         TerrainSurvey incoming=new TerrainSurvey();incoming.load(tag);
-        terrain=incoming;AtlasTerrainTiles.reset();
+        terrain=incoming;
         prepared=tag.getBoolean("draft");
+        boundaryChanged=tag.getBoolean("boundaryChanged");
         detailed=tag.contains("groundRelief")&&tag.contains("sceneRelief");
         reduced=tag.getBoolean("reduced");
         publishedDetail=prepared?tag.getBoolean("publishedDetail"):detailed;
         draftId=tag.getString("draftId");
+        receivedShape=tag.getString("shape");
         loadStyle(tag.contains("revision")?tag.getString("revision"):ProjectRevision.EMPTY,InkStyle.read(tag));
         state=tag.getBoolean("complete") ? AreaMapStatus.State.COMPLETE : AreaMapStatus.State.PARTIAL;
-        if(AtlasAuthoring.allowed()){
-            AtlasStorage.get(active.dimension()).terrain().mergeFrom(incoming);AtlasStorage.markDirty();
-        }
         status=previewSource()+" · "+incoming.size()+" 个采样点"+(prepared?" · 待发布":"");
-    }
-    public static void rendering(boolean author,AtlasRegion area){
-        renderingAuthor=author;
-        String key=(author?"author":area==null?"none":area.id());
-        if(!key.equals(renderKey)){renderKey=key;AtlasTerrainTiles.reset();}
-    }
-    public static boolean tileInScope(int tx,int tz){
-        if(renderingAuthor)return true;
-        if(active==null)return false;
-        double[] b=active.bounds();return tx*128<b[2]&&(tx+1)*128>b[0]&&tz*128<b[3]&&(tz+1)*128>b[1];
-    }
-    public static boolean inside(double x,double z){return active!=null&&active.contains(x,z);}
-    public static int visibilityStamp(){
-        return java.util.Objects.hash(renderKey,AtlasContent.get().contentRevision(),AtlasServerView.ids(),
-                AtlasServerView.authoritative(),(int)(System.currentTimeMillis()/2000));
     }
     static String publishStyle(String id){
         if(!AtlasAuthoring.confirmed()||active==null||!id.equals(active.id())||!stylePending())
             return "请先为当前大区域保存风格草稿";
-        if(prepared||styleRevision.isEmpty()||ProjectRevision.EMPTY.equals(styleRevision))
+        if(!canPublishStyle(id))
             return "请在完成采集后随 2.5D 地图一起发布";
         var change=new net.minecraft.nbt.CompoundTag();
         draftStyle.write(change);
@@ -236,7 +231,8 @@ public final class AtlasMapSession {
         catch(IllegalStateException e){return e.getMessage();}
         return "正在发布 2.5D 地图…";
     }
-    public static String prepare(String id){
+    public static String prepare(String id){return prepare(id,false);}
+    public static String prepare(String id,boolean full){
         var c=Minecraft.getInstance();var area=AtlasContent.get().regionById(id);
         if(!AtlasAuthoring.allowed()||c.player==null||area==null||!area.mapArea())return "请先选择作者地图范围";
         if(area.layer()!=0||!area.dimension().equals(net.minecraft.world.level.Level.OVERWORLD.location()))return "区域准备当前只支持主世界地表层";
@@ -245,7 +241,7 @@ public final class AtlasMapSession {
         ClientEvents.uploadContent();
         if(!matches(id))select(area);
         preparation(id,"正在请求采集…");
-        com.biyi.atlas.net.AreaTerrainMessage.prepare(id);
+        com.biyi.atlas.net.AreaTerrainMessage.prepare(id,full);
         return "已请求采集 2.5D 地形，可在发布窗口查看进度";
     }
 }
